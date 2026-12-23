@@ -27,10 +27,14 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-Create a local environment file and add your Gemini API key:
+Create a local environment file only if it does not already exist:
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path -LiteralPath .env)) {
+    Copy-Item .env.example .env
+} else {
+    Write-Output ".env already exists; it was left unchanged."
+}
 ```
 
 Set `GEMINI_API_KEY` in `.env`. The example file contains a placeholder only. `GEMINI_MODEL` and `SAVE_UPLOADS` can be adjusted there as needed. Keep `.env` private; Git ignores it.
@@ -50,6 +54,13 @@ streamlit run app.py
 ```
 
 Upload a report photograph, review the extracted fields and rows, resolve any flagged values, and select **Confirm and Update Excel** to save the confirmed record to the local workbook.
+
+For the separated backend and frontend, use `start_backend.ps1` and
+`start_frontend.ps1` in separate PowerShell terminals. `start_all.ps1` starts
+both as hidden child processes and records their process IDs and logs in the
+ignored `Output\logs` directory. `start_scheduler.ps1` starts the optional
+SQL-backed scheduler when enabled in `.env`. See [Windows setup and service
+operations](docs/windows_setup.md).
 
 ## FastAPI backend (initial integration)
 
@@ -99,5 +110,11 @@ Production workbooks, generated backups and logs, uploaded photographs, `.env`, 
 Run the automated suite with:
 
 ```powershell
-python -m pytest
+.\run_tests.ps1
 ```
+
+The most recent full local run completed with 84 passing tests. The tests use
+synthetic workbook/report content and mocks; this result does not verify live
+Gemini, SQL Server, Redis, SMTP, Power BI, Postman Runner, or cloud deployment.
+See the [project walkthrough](docs/project_walkthrough.md) for the architecture,
+known limits, integration boundaries, and interview notes.
