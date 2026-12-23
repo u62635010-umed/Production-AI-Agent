@@ -84,6 +84,8 @@ Consolidated monthly and quarterly Excel reports use approved SQL Server data an
 
 Report email is disabled and in dry-run mode by default. The optional APScheduler process runs monthly and quarterly report jobs from SQL Server and can email reports when explicitly enabled. See [the email and scheduler guide](docs/email_scheduler.md) for SMTP configuration, API calls, schedule times, and Windows startup commands.
 
+Power BI integration assets include star-shaped approved-data views, a refreshable date dimension, model relationships, connection and refresh guidance, and DAX measures. They are readiness materials only; no PBIX dashboard has been created or verified. See [the Power BI guide](powerbi/README.md).
+
 ## Redis extraction cache
 
 Redis caching is optional and disabled by default. Set `REDIS_ENABLED=true`, `REDIS_URL`, and `REDIS_TTL_SECONDS` in `.env` to enable it. Only validated extraction JSON is cached; a Redis outage falls through to Gemini. See [the cache guide](docs/redis_cache.md) for cache-key scope, force refresh, metrics, and limits.
