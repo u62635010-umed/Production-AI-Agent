@@ -80,6 +80,8 @@ curl.exe -H "X-API-Key: replace-with-a-long-random-local-secret" -F "file=@sampl
 
 The additive SQL Server schema is under `src/database/sql`. In SSMS, run `create_database.sql` while connected to `master`, then run `tables.sql`, `indexes.sql`, and `views.sql` against `ProductionAnalyticsDB`. These scripts create missing objects and do not drop or truncate existing tables. Set the `SQL_*` values in the private `.env` to enable SQL Server connections. See [the schema guide](docs/sql_server_schema.md) for authentication setup and the ER diagram, and [the analytics API guide](docs/analytics_api.md) for KPI and filter details.
 
+Consolidated monthly and quarterly Excel reports use approved SQL Server data and are saved to `Output/reports` without changing the daily workbook. Generate the previous complete period from the SQL Analytics tab or the reporting API. See [the reporting guide](docs/reporting.md) for report sheets, routes, and file behavior.
+
 ## Redis extraction cache
 
 Redis caching is optional and disabled by default. Set `REDIS_ENABLED=true`, `REDIS_URL`, and `REDIS_TTL_SECONDS` in `.env` to enable it. Only validated extraction JSON is cached; a Redis outage falls through to Gemini. See [the cache guide](docs/redis_cache.md) for cache-key scope, force refresh, metrics, and limits.

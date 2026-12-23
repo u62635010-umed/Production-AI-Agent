@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.exceptions import RequestValidationError
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
-from starlette.responses import JSONResponse
+from starlette.responses import FileResponse, JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.config import Settings
@@ -33,6 +33,10 @@ from src.utils import image_sha256
 from src.validation import validate_report
 from src.vision_agent import extract_report
 from src.workflow import build_workflow
+from src.reporting.excel import ReportAlreadyExistsError
+from src.reporting.periods import monthly_period, previous_complete_month, previous_complete_quarter, quarterly_period
+from src.reporting.repository import SQLReportHistoryRepository
+from src.reporting.service import ProductionReportGenerator
 
 
 logger = logging.getLogger("production_ai_agent.api")
@@ -84,6 +88,8 @@ def create_app(
     database_repository_factory: Callable[[], SQLProductionRepository] | None = None,
     extraction_cache=None,
     analytics_service_factory: Callable[[], SQLAnalyticsService] | None = None,
+    report_generator_factory: Callable[[], ProductionReportGenerator] | None = None,
+    report_history_repository_factory: Callable[[], SQLReportHistoryRepository] | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(
@@ -96,6 +102,8 @@ def create_app(
     app.state.extractor = extractor or extract_report
     app.state.database_repository_factory = database_repository_factory
     app.state.analytics_service_factory = analytics_service_factory
+    app.state.report_generator_factory = report_generator_factory
+    app.state.report_history_repository_factory = report_history_repository_factory
     app.state.extraction_metrics = ExtractionMetrics()
     app.state.extraction_cache = extraction_cache
     if settings.redis_enabled and extraction_cache is None:
@@ -178,6 +186,44 @@ def create_app(
                 detail={"code": "sql_server_unavailable", "message": "SQL Server analytics are not configured."},
             )
         return SQLAnalyticsService(session_factory)
+
+    def report_generator(request: Request) -> ProductionReportGenerator:
+        if not request.app.state.settings.sql_enabled:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "sql_server_not_enabled", "message": "SQL Server reporting is not enabled."},
+            )
+        factory = request.app.state.report_generator_factory
+        if factory is not None:
+            return factory()
+        session_factory = getattr(request.app.state, "sql_session_factory", None)
+        if session_factory is None:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "sql_server_unavailable", "message": "SQL Server reporting is not configured."},
+            )
+        return ProductionReportGenerator(
+            SQLAnalyticsService(session_factory),
+            SQLReportHistoryRepository(session_factory),
+            request.app.state.settings.output_dir / "reports",
+        )
+
+    def report_history_repository(request: Request) -> SQLReportHistoryRepository:
+        if not request.app.state.settings.sql_enabled:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "sql_server_not_enabled", "message": "SQL Server report history is not enabled."},
+            )
+        factory = request.app.state.report_history_repository_factory
+        if factory is not None:
+            return factory()
+        session_factory = getattr(request.app.state, "sql_session_factory", None)
+        if session_factory is None:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "sql_server_unavailable", "message": "SQL Server report history is not configured."},
+            )
+        return SQLReportHistoryRepository(session_factory)
 
     def analytics_response(request: Request, operation: Callable[[SQLAnalyticsService], dict]) -> APIEnvelope:
         started = time.perf_counter()
@@ -499,6 +545,125 @@ def create_app(
             return data
 
         return analytics_response(request, load_detail)
+
+    def generated_report_response(request: Request, period) -> APIEnvelope:
+        started = time.perf_counter()
+        try:
+            data = report_generator(request).generate(period)
+        except HTTPException:
+            raise
+        except ReportAlreadyExistsError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "report_already_exists", "message": str(exc)},
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "invalid_report_period", "message": str(exc)},
+            ) from exc
+        except SQLAlchemyError as exc:
+            logger.error("Report SQL failure request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "sql_server_unavailable", "message": "Approved production data or report history could not be loaded."},
+            ) from exc
+        except Exception as exc:
+            logger.error("Report generation failed request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+            raise HTTPException(
+                status_code=500,
+                detail={"code": "report_generation_failed", "message": "The Excel report could not be generated."},
+            ) from exc
+        return APIEnvelope(
+            success=True,
+            request_id=_request_id(request),
+            data=data,
+            source="sql_server",
+            cached=False,
+            processing_time_seconds=round(time.perf_counter() - started, 4),
+        )
+
+    @app.post("/api/v1/reports/monthly", response_model=APIEnvelope, status_code=201, dependencies=[Depends(require_api_key)])
+    def generate_monthly_report(
+        request: Request,
+        year: int | None = Query(default=None, ge=2000, le=9998),
+        month: int | None = Query(default=None, ge=1, le=12),
+    ):
+        if (year is None) != (month is None):
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "invalid_report_period", "message": "Provide both year and month, or neither for the previous complete month."},
+            )
+        try:
+            period = previous_complete_month() if year is None else monthly_period(year, month)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_report_period", "message": str(exc)}) from exc
+        return generated_report_response(request, period)
+
+    @app.post("/api/v1/reports/quarterly", response_model=APIEnvelope, status_code=201, dependencies=[Depends(require_api_key)])
+    def generate_quarterly_report(
+        request: Request,
+        year: int | None = Query(default=None, ge=2000, le=9998),
+        quarter: int | None = Query(default=None, ge=1, le=4),
+    ):
+        if (year is None) != (quarter is None):
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "invalid_report_period", "message": "Provide both year and quarter, or neither for the previous complete quarter."},
+            )
+        try:
+            period = previous_complete_quarter() if year is None else quarterly_period(year, quarter)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_report_period", "message": str(exc)}) from exc
+        return generated_report_response(request, period)
+
+    @app.get("/api/v1/reports/history", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def report_history(
+        request: Request,
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ):
+        started = time.perf_counter()
+        try:
+            data = report_history_repository(request).list(limit, offset)
+        except SQLAlchemyError as exc:
+            logger.error("Report history query failed request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "sql_server_unavailable", "message": "Report history could not be loaded."},
+            ) from exc
+        return APIEnvelope(
+            success=True,
+            request_id=_request_id(request),
+            data=data,
+            source="sql_server",
+            cached=False,
+            processing_time_seconds=round(time.perf_counter() - started, 4),
+        )
+
+    @app.get("/api/v1/reports/download/{report_id}", dependencies=[Depends(require_api_key)])
+    def download_report(request: Request, report_id: int):
+        try:
+            report = report_history_repository(request).get(report_id)
+        except SQLAlchemyError as exc:
+            logger.error("Report download lookup failed request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "sql_server_unavailable", "message": "Report history could not be loaded."},
+            ) from exc
+        if report is None:
+            raise HTTPException(status_code=404, detail={"code": "report_not_found", "message": "The report was not found."})
+        report_root = (request.app.state.settings.output_dir / "reports").resolve()
+        report_path = Path(report["file_path"]).resolve()
+        if not report_path.is_relative_to(report_root):
+            raise HTTPException(status_code=403, detail={"code": "invalid_report_path", "message": "The stored report path is outside the configured report folder."})
+        if not report_path.is_file():
+            raise HTTPException(status_code=404, detail={"code": "report_file_missing", "message": "The generated report file is no longer available."})
+        return FileResponse(
+            report_path,
+            filename=report_path.name,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
 
     @app.post("/api/v1/confirm", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
     async def confirm(request: Request, payload: ConfirmRequest):

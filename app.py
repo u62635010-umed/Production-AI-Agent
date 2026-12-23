@@ -516,6 +516,52 @@ with tabs[3]:
             st.error(f"SQL analytics could not be loaded: {st.session_state.sql_analytics_error}")
 
         analytics_data = st.session_state.get("sql_analytics_data")
+        st.subheader("Consolidated Excel reports")
+        report_columns = st.columns(2)
+        make_monthly = report_columns[0].button("Generate previous complete month", key="generate_monthly_report")
+        make_quarterly = report_columns[1].button("Generate previous complete quarter", key="generate_quarterly_report")
+        if make_monthly or make_quarterly:
+            report_type = "monthly" if make_monthly else "quarterly"
+            try:
+                report_client = ProductionAPIClient.from_settings(settings)
+                report_result = report_client.generate_report(report_type)
+                st.session_state.generated_report = report_result
+                st.session_state.report_download_bytes = None
+                st.success(
+                    f"Generated {report_result['file_name']} for "
+                    f"{report_result['start_date']} through {report_result['end_date']}."
+                )
+            except (APIConnectionError, APIResponseError, ValueError) as exc:
+                st.error(f"The {report_type} report could not be generated: {exc}")
+
+        generated_report = st.session_state.get("generated_report")
+        if generated_report:
+            st.caption(f"Report ID {generated_report['report_id']} · {generated_report['report_status']}")
+            if st.button("Prepare report download", key="prepare_report_download"):
+                try:
+                    st.session_state.report_download_bytes = ProductionAPIClient.from_settings(settings).download_report(
+                        generated_report["report_id"]
+                    )
+                except (APIConnectionError, APIResponseError) as exc:
+                    st.error(f"The report download could not be prepared: {exc}")
+            if st.session_state.get("report_download_bytes"):
+                st.download_button(
+                    "Download generated report",
+                    data=st.session_state.report_download_bytes,
+                    file_name=generated_report["file_name"],
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key="download_generated_report",
+                )
+
+        if st.button("Refresh generated report history", key="refresh_report_history"):
+            try:
+                st.session_state.report_history_data = ProductionAPIClient.from_settings(settings).report_history()
+            except (APIConnectionError, APIResponseError) as exc:
+                st.error(f"Report history could not be loaded: {exc}")
+        report_history = st.session_state.get("report_history_data", {}).get("items", [])
+        if report_history:
+            st.dataframe(pd.DataFrame(report_history), hide_index=True, width="stretch")
+
         if analytics_data:
             summary = analytics_data["summary"]
             periods = analytics_data["periods"]

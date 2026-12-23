@@ -380,6 +380,14 @@ def test_production_detail_reads_only_the_requested_id():
 
 
 def test_analytics_routes_require_auth_and_validate_filters(tmp_path):
+    generated_periods = []
+    report_root = tmp_path / "Output" / "reports"
+    report_root.mkdir(parents=True)
+    report_file = report_root / "synthetic-report.xlsx"
+    report_file.write_bytes(b"synthetic-xlsx-content")
+    outside_file = tmp_path / "outside-report.xlsx"
+    outside_file.write_bytes(b"outside")
+
     class FakeAnalytics:
         def summary(self, filters):
             return {"machine_id": filters.machine_id, "total_production_shots": 24}
@@ -405,11 +413,29 @@ def test_analytics_routes_require_auth_and_validate_filters(tmp_path):
         def production_detail(self, production_id):
             return None
 
+    class FakeGenerator:
+        def generate(self, period):
+            generated_periods.append(period)
+            return {"report_id": 31, "report_type": period.report_type, "file_name": f"{period.file_stem}.xlsx"}
+
+    class FakeHistory:
+        def list(self, limit, offset):
+            return {"items": [{"report_id": 31, "file_name": "synthetic-report.xlsx"}], "total": 1, "limit": limit, "offset": offset}
+
+        def get(self, report_id):
+            if report_id == 31:
+                return {"report_id": 31, "file_path": str(report_file)}
+            if report_id == 32:
+                return {"report_id": 32, "file_path": str(outside_file)}
+            return None
+
     settings = Settings(base_dir=tmp_path, api_key="analytics-secret", sql_enabled=True)
     app = create_app(
         settings=settings,
         database_repository_factory=lambda: None,
         analytics_service_factory=lambda: FakeAnalytics(),
+        report_generator_factory=lambda: FakeGenerator(),
+        report_history_repository_factory=lambda: FakeHistory(),
     )
     client = TestClient(app)
 
@@ -459,3 +485,37 @@ def test_analytics_routes_require_auth_and_validate_filters(tmp_path):
     )
     assert missing_detail.status_code == 404
     assert missing_detail.json()["error"]["code"] == "production_not_found"
+
+    generated = client.post(
+        "/api/v1/reports/monthly?year=2026&month=2",
+        headers={"X-API-Key": "analytics-secret"},
+    )
+    assert generated.status_code == 201
+    assert generated.json()["data"]["report_id"] == 31
+    assert generated_periods[-1].start_date == date(2026, 2, 1)
+
+    invalid_period = client.post(
+        "/api/v1/reports/quarterly?year=2026&quarter=5",
+        headers={"X-API-Key": "analytics-secret"},
+    )
+    assert invalid_period.status_code == 422
+
+    report_history = client.get(
+        "/api/v1/reports/history?limit=5",
+        headers={"X-API-Key": "analytics-secret"},
+    )
+    assert report_history.status_code == 200
+    assert report_history.json()["data"]["items"][0]["report_id"] == 31
+
+    download = client.get(
+        "/api/v1/reports/download/31",
+        headers={"X-API-Key": "analytics-secret"},
+    )
+    assert download.status_code == 200
+    assert download.content == b"synthetic-xlsx-content"
+
+    outside_download = client.get(
+        "/api/v1/reports/download/32",
+        headers={"X-API-Key": "analytics-secret"},
+    )
+    assert outside_download.status_code == 403

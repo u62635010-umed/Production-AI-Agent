@@ -46,3 +46,19 @@ def test_analytics_client_rejects_unknown_route_before_request(monkeypatch):
         raise AssertionError("Unknown routes should be rejected.")
 
     assert not calls
+
+
+def test_report_generation_client_uses_authenticated_period_route(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "src.api_client.httpx.request",
+        lambda method, url, **kwargs: (calls.append((method, url, kwargs)) or FakeResponse()),
+    )
+    client = ProductionAPIClient("http://127.0.0.1:8000", "secret")
+
+    result = client.generate_report("quarterly", {"year": 2026, "quarter": 1})
+
+    assert result["total_production_shots"] == 42
+    assert calls[0][0] == "POST"
+    assert calls[0][1] == "http://127.0.0.1:8000/api/v1/reports/quarterly"
+    assert calls[0][2]["params"] == {"year": 2026, "quarter": 1}

@@ -473,6 +473,50 @@ class SQLAnalyticsService:
             ],
         }
 
+    def detailed_rows(self, filters: AnalyticsFilters) -> list[dict[str, Any]]:
+        filter_sql, params = self._filters(filters)
+        rows = self._all(
+            f"""
+            SELECT ProductionID, ProductionDate, MachineID, ShiftNumber, ComponentName,
+                   CavityCount, OperatorName, RecordType, HourNumber, HourStartDateTime,
+                   HourEndDateTime, ShotCounter, TotalShots, OKShots, RejectedShots,
+                   TypeOfRejection, RejectionCode, BreakdownCode, TypeOfBreakdown,
+                   TotalBreakdownMinutes, FieldStatusJson
+            FROM dbo.vw_ApprovedHourlyProduction
+            WHERE IncludeInAnalytics = 1 AND {filter_sql}
+            ORDER BY ProductionDate, MachineID, ShiftNumber, HourNumber
+            """,
+            params,
+        )
+        output = []
+        for row in rows:
+            output.append(
+                {
+                    "production_id": int(row["ProductionID"]),
+                    "production_date": row["ProductionDate"].isoformat(),
+                    "machine_id": row["MachineID"],
+                    "shift_number": int(row["ShiftNumber"]),
+                    "component_name": row["ComponentName"],
+                    "cavity_count": _number(row["CavityCount"]),
+                    "operator_name": row["OperatorName"],
+                    "record_type": row["RecordType"],
+                    "hour_number": _number(row["HourNumber"]),
+                    "hour_start_datetime": row["HourStartDateTime"].isoformat() if row["HourStartDateTime"] else None,
+                    "hour_end_datetime": row["HourEndDateTime"].isoformat() if row["HourEndDateTime"] else None,
+                    "shot_counter": _number(row["ShotCounter"]),
+                    "total_shots": _number(row["TotalShots"]),
+                    "ok_shots": _number(row["OKShots"]),
+                    "rejected_shots": _number(row["RejectedShots"]),
+                    "type_of_rejection": row["TypeOfRejection"],
+                    "rejection_code": row["RejectionCode"],
+                    "breakdown_code": row["BreakdownCode"],
+                    "type_of_breakdown": row["TypeOfBreakdown"],
+                    "breakdown_minutes": _number(row["TotalBreakdownMinutes"]),
+                    "field_status_json": row["FieldStatusJson"],
+                }
+            )
+        return output
+
     def rejection(self, filters: AnalyticsFilters, limit: int = 100, offset: int = 0) -> dict:
         return self._pareto(
             "dbo.vw_ApprovedRejectionDetail", "RejectionCode", "RejectionDescription",

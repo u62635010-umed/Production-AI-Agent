@@ -12,7 +12,10 @@ synthetic image or other non-confidential test data. Collection Runner requests
 cover health, invalid API key, single and batch extraction, invalid file type,
 and report validation. If SQL Server and `views.sql` are configured, run the
 optional SQL Analytics folder for summary, machine, shift, component,
-rejection Pareto, and breakdown Pareto routes. Confirmation is tested by pytest against a temporary
+rejection Pareto, breakdown Pareto, and approved production history routes.
+Monthly and quarterly report generation are documented separately and are not
+included in Collection Runner because they create persistent output files.
+Confirmation is tested by pytest against a temporary
 workbook; it is omitted from the collection runner because it writes rows to
 the backend's configured workbook.
 

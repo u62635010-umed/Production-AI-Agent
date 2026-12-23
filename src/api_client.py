@@ -121,3 +121,33 @@ class ProductionAPIClient:
         response = self._request("GET", f"/api/v1/production/{int(production_id)}")
         return response["data"]
 
+    def generate_report(self, report_type: str, params: dict | None = None) -> dict:
+        if report_type not in {"monthly", "quarterly"}:
+            raise ValueError("Only monthly and quarterly consolidated reports are supported.")
+        response = self._request("POST", f"/api/v1/reports/{report_type}", params=params or {})
+        return response["data"]
+
+    def report_history(self, limit: int = 100, offset: int = 0) -> dict:
+        response = self._request(
+            "GET", "/api/v1/reports/history", params={"limit": limit, "offset": offset}
+        )
+        return response["data"]
+
+    def download_report(self, report_id: int) -> bytes:
+        try:
+            response = httpx.get(
+                f"{self.base_url}/api/v1/reports/download/{int(report_id)}",
+                headers={"X-API-Key": self.api_key},
+                timeout=self.timeout_seconds,
+            )
+        except httpx.HTTPError as exc:
+            raise APIConnectionError("The production API could not be reached.") from exc
+        if not response.is_success:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+            error = payload.get("error") or {}
+            raise APIResponseError(response.status_code, error.get("message", "The report download failed."))
+        return response.content
+
