@@ -1,0 +1,278 @@
+{
+  "info": {
+    "_postman_id": "3bbcbba2-4b2a-4be2-8656-b1e282288171",
+    "name": "Production AI Agent",
+    "description": "Local API smoke tests for implemented HPDC extraction and validation routes. Use synthetic images only. Confirmation is covered by automated tests against a disposable workbook and is intentionally excluded from the Collection Runner because it writes production data.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "apikey",
+    "apikey": [
+      {
+        "key": "key",
+        "value": "X-API-Key",
+        "type": "string"
+      },
+      {
+        "key": "value",
+        "value": "{{api_key}}",
+        "type": "string"
+      },
+      {
+        "key": "in",
+        "value": "header",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Health check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/health",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('health response has request ID and status', () => { pm.expect(body.success).to.eql(true); pm.expect(body.request_id).to.be.a('string'); pm.expect(body.data.status).to.eql('ok'); });",
+                  "pm.test('health responds within 2 seconds', () => pm.expect(pm.response.responseTime).to.be.below(2000));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Authentication",
+      "item": [
+        {
+          "name": "Reject invalid API key",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "invalid-test-key"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "{{sample_image_path}}"
+                }
+              ]
+            },
+            "url": "{{base_url}}/api/v1/extract",
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-API-Key",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "invalid-test-key",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('invalid key is rejected', () => pm.response.to.have.status(401));",
+                  "const body = pm.response.json();",
+                  "pm.test('auth error uses structured response', () => { pm.expect(body.success).to.eql(false); pm.expect(body.error.code).to.eql('unauthorized'); pm.expect(body.request_id).to.be.a('string'); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "AI Extraction",
+      "item": [
+        {
+          "name": "Extract one synthetic image",
+          "request": {
+            "method": "POST",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "{{sample_image_path}}"
+                },
+                {
+                  "key": "rotation_degrees",
+                  "value": "0",
+                  "type": "text"
+                },
+                {
+                  "key": "force_refresh",
+                  "value": "false",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": "{{base_url}}/api/v1/extract"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('extract returns 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('extract response schema is present', () => { pm.expect(body.success).to.eql(true); pm.expect(body.request_id).to.be.a('string'); pm.expect(body.source).to.eql('gemini'); pm.expect(body.cached).to.eql(false); pm.expect(body.processing_time_seconds).to.be.a('number'); pm.expect(body.data.image_hash).to.match(/^[a-f0-9]{64}$/); pm.expect(body.data.report).to.be.an('object'); });",
+                  "pm.test('response time is below 120 seconds', () => pm.expect(pm.response.responseTime).to.be.below(120000));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Extract two synthetic images",
+          "request": {
+            "method": "POST",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "files",
+                  "type": "file",
+                  "src": "{{sample_image_path}}"
+                },
+                {
+                  "key": "files",
+                  "type": "file",
+                  "src": "{{sample_image_path}}"
+                },
+                {
+                  "key": "rotation_degrees",
+                  "value": "0",
+                  "type": "text"
+                },
+                {
+                  "key": "force_refresh",
+                  "value": "false",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": "{{base_url}}/api/v1/extract/batch"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('batch extract returns 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('batch has two results', () => { pm.expect(body.success).to.eql(true); pm.expect(body.data.results).to.have.length(2); pm.expect(body.data.success_count).to.eql(2); });",
+                  "pm.test('each batch result has report data', () => body.data.results.forEach(item => { pm.expect(item.success).to.eql(true); pm.expect(item.report).to.be.an('object'); pm.expect(item.processing_time_seconds).to.be.a('number'); }));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject invalid file type",
+          "request": {
+            "method": "POST",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "{{invalid_image_path}}"
+                }
+              ]
+            },
+            "url": "{{base_url}}/api/v1/extract"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('invalid file returns 415', () => pm.response.to.have.status(415));",
+                  "const body = pm.response.json();",
+                  "pm.test('invalid file error is structured', () => { pm.expect(body.success).to.eql(false); pm.expect(body.error.code).to.eql('unsupported_file_type'); pm.expect(body.request_id).to.be.a('string'); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Validation and Persistence",
+      "item": [
+        {
+          "name": "Validate synthetic report",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"production_date\": \"2026-11-16\",\n  \"machine_id\": \"{{machine_id}}\",\n  \"component_name\": \"Synthetic Component\",\n  \"number_of_cavities\": 2,\n  \"target\": 100,\n  \"target_unit\": \"shots\",\n  \"operator_name\": \"Synthetic Operator\",\n  \"shifts\": [{\"shift_number\": 1, \"heat_number\": \"HEAT-TEST\"}],\n  \"records\": [{\"record_type\": \"hourly\", \"shift_number\": 1, \"hour_number\": 1, \"shot_counter\": 100, \"total_shots\": 10, \"ok_shots\": 9, \"rejected_shots\": 1, \"breakdown_minutes\": 0}]\n}"
+            },
+            "url": "{{base_url}}/api/v1/validate"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('validation returns 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('validation returns normalized production structure', () => { pm.expect(body.success).to.eql(true); pm.expect(body.source).to.eql('python'); pm.expect(body.data.machine_id).to.eql(pm.environment.get('machine_id')); pm.expect(body.data.records).to.be.an('array'); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

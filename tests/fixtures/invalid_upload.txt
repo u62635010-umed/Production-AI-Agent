@@ -1,0 +1,1 @@
+This is a synthetic invalid upload fixture for API validation tests.
