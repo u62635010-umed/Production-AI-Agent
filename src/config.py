@@ -32,6 +32,9 @@ class Settings:
     sql_trust_server_certificate: bool = os.getenv("SQL_TRUST_SERVER_CERTIFICATE", "no").strip().lower() in {"1", "true", "yes"}
     sql_pool_size: int = int(os.getenv("SQL_POOL_SIZE", "5"))
     sql_max_overflow: int = int(os.getenv("SQL_MAX_OVERFLOW", "10"))
+    redis_enabled: bool = os.getenv("REDIS_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
+    redis_url: str = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0").strip()
+    redis_ttl_seconds: int = int(os.getenv("REDIS_TTL_SECONDS", "86400"))
 
     @property
     def templates_dir(self) -> Path:

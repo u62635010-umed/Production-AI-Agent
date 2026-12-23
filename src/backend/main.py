@@ -23,6 +23,7 @@ from src.database.repository import (
     RecordConflictError as DatabaseRecordConflictError,
     SQLProductionRepository,
 )
+from src.database.redis_cache import ExtractionMetrics, RedisExtractionCache
 from src.excel_manager import ExcelManager
 from src.image_processor import MAX_IMAGE_BYTES, process_image
 from src.schemas import ProductionReport
@@ -79,6 +80,7 @@ def create_app(
     manager_factory: Callable[[], ExcelManager] | None = None,
     extractor: Callable[..., ProductionReport] | None = None,
     database_repository_factory: Callable[[], SQLProductionRepository] | None = None,
+    extraction_cache=None,
 ) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(
@@ -90,6 +92,10 @@ def create_app(
     app.state.manager_factory = manager_factory or ExcelManager
     app.state.extractor = extractor or extract_report
     app.state.database_repository_factory = database_repository_factory
+    app.state.extraction_metrics = ExtractionMetrics()
+    app.state.extraction_cache = extraction_cache
+    if settings.redis_enabled and extraction_cache is None:
+        app.state.extraction_cache = RedisExtractionCache.from_settings(settings)
     if settings.sql_enabled and database_repository_factory is None:
         app.state.sql_engine = create_sql_server_engine(settings)
         app.state.sql_session_factory = create_session_factory(app.state.sql_engine)
@@ -161,6 +167,36 @@ def create_app(
             ) from exc
         return prepared, mime_type, filename, image_sha256(raw)
 
+    def extract_validated_report(
+        request: Request,
+        prepared: bytes,
+        mime_type: str,
+        digest: str,
+        force_refresh: bool,
+    ) -> tuple[ProductionReport, str, bool, float]:
+        started = time.perf_counter()
+        cache = request.app.state.extraction_cache
+        metrics: ExtractionMetrics = request.app.state.extraction_metrics
+        try:
+            if cache is not None and not force_refresh:
+                cached_report = cache.get_report(digest, request.app.state.settings.gemini_model)
+                if cached_report is not None:
+                    metrics.cache_hit()
+                    checked = validate_report(cached_report)
+                    return checked, "redis", True, time.perf_counter() - started
+                metrics.cache_miss()
+
+            metrics.gemini_call()
+            extracted = request.app.state.extractor(
+                prepared, mime_type, request.app.state.settings
+            )
+            checked = validate_report(extracted)
+            if cache is not None:
+                cache.set_report(digest, request.app.state.settings.gemini_model, checked)
+            return checked, "gemini", False, time.perf_counter() - started
+        finally:
+            metrics.processing_time(time.perf_counter() - started)
+
     @app.get("/health", response_model=APIEnvelope)
     async def health(request: Request):
         return APIEnvelope(success=True, request_id=_request_id(request), data={"status": "ok"})
@@ -172,12 +208,10 @@ def create_app(
         rotation_degrees: int = Form(0),
         force_refresh: bool = Form(False),
     ):
-        del force_refresh  # Redis-backed force refresh is implemented in the caching phase.
-        started = time.perf_counter()
         try:
             prepared, mime_type, filename, digest = await process_upload(file, rotation_degrees)
-            report = validate_report(
-                request.app.state.extractor(prepared, mime_type, request.app.state.settings)
+            report, source, cached, processing_time = extract_validated_report(
+                request, prepared, mime_type, digest, force_refresh
             )
         except Exception as exc:
             if isinstance(exc, HTTPException):
@@ -192,10 +226,15 @@ def create_app(
         return APIEnvelope(
             success=True,
             request_id=_request_id(request),
-            source="gemini",
-            cached=False,
-            processing_time_seconds=round(time.perf_counter() - started, 4),
-            data={"filename": filename, "image_hash": digest, "report": report.model_dump()},
+            source=source,
+            cached=cached,
+            processing_time_seconds=round(processing_time, 4),
+            data={
+                "filename": filename,
+                "image_hash": digest,
+                "report": report.model_dump(),
+                "metrics": request.app.state.extraction_metrics.snapshot(),
+            },
         )
 
     @app.post("/api/v1/extract/batch", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
@@ -205,7 +244,6 @@ def create_app(
         rotation_degrees: int = Form(0),
         force_refresh: bool = Form(False),
     ):
-        del force_refresh  # Redis-backed force refresh is implemented in the caching phase.
         if not files or len(files) > MAX_BATCH_FILES:
             raise HTTPException(
                 status_code=422,
@@ -214,17 +252,18 @@ def create_app(
         started = time.perf_counter()
         results = []
         for upload in files:
-            file_started = time.perf_counter()
             try:
                 prepared, mime_type, filename, digest = await process_upload(upload, rotation_degrees)
-                report = validate_report(
-                    request.app.state.extractor(prepared, mime_type, request.app.state.settings)
+                report, source, cached, elapsed = extract_validated_report(
+                    request, prepared, mime_type, digest, force_refresh
                 )
                 results.append({
                     "success": True,
                     "filename": filename,
                     "image_hash": digest,
-                    "processing_time_seconds": round(time.perf_counter() - file_started, 4),
+                    "source": source,
+                    "cached": cached,
+                    "processing_time_seconds": round(elapsed, 4),
                     "report": report.model_dump(),
                 })
             except HTTPException as exc:
@@ -243,13 +282,20 @@ def create_app(
                 })
             finally:
                 await upload.close()
+        successful_results = [item for item in results if item.get("success")]
+        sources = {item["source"] for item in successful_results}
+        batch_source = next(iter(sources)) if len(sources) == 1 else ("mixed" if sources else "gemini")
         return APIEnvelope(
             success=True,
             request_id=_request_id(request),
-            source="gemini",
-            cached=False,
+            source=batch_source,
+            cached=bool(successful_results) and all(item.get("cached", False) for item in successful_results),
             processing_time_seconds=round(time.perf_counter() - started, 4),
-            data={"results": results, "success_count": sum(result["success"] for result in results)},
+            data={
+                "results": results,
+                "success_count": sum(result["success"] for result in results),
+                "metrics": request.app.state.extraction_metrics.snapshot(),
+            },
         )
 
     @app.post("/api/v1/validate", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])

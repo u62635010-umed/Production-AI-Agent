@@ -80,6 +80,10 @@ curl.exe -H "X-API-Key: replace-with-a-long-random-local-secret" -F "file=@sampl
 
 The additive SQL Server schema is under `src/database/sql`. In SSMS, run `create_database.sql` while connected to `master`, then run `tables.sql` and `indexes.sql` against `ProductionAnalyticsDB`. These scripts create missing objects and do not drop or truncate existing tables. Set the `SQL_*` values in the private `.env` to enable SQL Server connections. See [the schema guide](docs/sql_server_schema.md) for authentication setup and the ER diagram.
 
+## Redis extraction cache
+
+Redis caching is optional and disabled by default. Set `REDIS_ENABLED=true`, `REDIS_URL`, and `REDIS_TTL_SECONDS` in `.env` to enable it. Only validated extraction JSON is cached; a Redis outage falls through to Gemini. See [the cache guide](docs/redis_cache.md) for cache-key scope, force refresh, metrics, and limits.
+
 ## Data and privacy
 
 Production workbooks, generated backups and logs, uploaded photographs, `.env`, virtual environments, and cache folders are excluded by `.gitignore`. Do not add production data, photographs, or API keys to the repository. Uploaded originals are not retained by default; the application can retain them locally when that option is enabled.

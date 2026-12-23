@@ -19,6 +19,8 @@ For a clearly written zero, return numeric 0. For a genuinely blank numeric fiel
 
 Include field paths such as production_date, number_of_cavities, target, shifts[0].heat_number, records[0].hour_number, records[0].total_shots, and records[0].rejected_shots. Ignore preprinted reference-code tables as production data. Do not force values into a field whose unit or meaning is unclear; use review_required and other_entries where appropriate."""
 
+EXTRACTION_PROMPT_VERSION = "hpdc-production-v2"
+
 
 def extract_report(image_bytes: bytes, mime_type: str = "image/png", settings: Settings | None = None) -> ProductionReport:
     settings = settings or Settings()
