@@ -15,7 +15,6 @@ from sqlalchemy import (
     String,
     Text,
     Unicode,
-    UnicodeText,
     UniqueConstraint,
     func,
     text,
@@ -47,11 +46,14 @@ class ProductionHeader(Base):
     __tablename__ = "ProductionHeader"
     __table_args__ = (
         UniqueConstraint("ImageHash", name="UQ_ProductionHeader_ImageHash"),
+        CheckConstraint("LEN(ImageHash) = 64", name="CK_ProductionHeader_ImageHashLength"),
+        CheckConstraint("LEN(PayloadHash) = 64", name="CK_ProductionHeader_PayloadHashLength"),
         CheckConstraint("ExtractionStatus IN ('Completed', 'Failed')", name="CK_ProductionHeader_ExtractionStatus"),
         CheckConstraint("ValidationStatus IN ('ReviewRequired', 'Validated', 'Approved')", name="CK_ProductionHeader_ValidationStatus"),
         CheckConstraint("RecordStatus IN ('Pending', 'Approved', 'Superseded', 'Rejected')", name="CK_ProductionHeader_RecordStatus"),
         CheckConstraint("ExcelSyncStatus IN ('Pending', 'Completed', 'Failed')", name="CK_ProductionHeader_ExcelSyncStatus"),
         CheckConstraint("ExcelRecordCount >= 0", name="CK_ProductionHeader_ExcelRecordCount"),
+        CheckConstraint("ISJSON(FieldStatusJson) = 1", name="CK_ProductionHeader_FieldStatusJson"),
         Index("IX_ProductionHeader_Date_Machine", "ProductionDate", "MachineID"),
     )
 
@@ -59,7 +61,9 @@ class ProductionHeader(Base):
     production_date: Mapped[date] = mapped_column("ProductionDate", DATE, nullable=False)
     machine_id: Mapped[str] = mapped_column("MachineID", Unicode(50), ForeignKey("MachineMaster.MachineID"), nullable=False)
     image_hash: Mapped[str] = mapped_column("ImageHash", String(64), nullable=False)
+    payload_hash: Mapped[str] = mapped_column("PayloadHash", String(64), nullable=False)
     source_file_name: Mapped[str] = mapped_column("SourceFileName", Unicode(255), nullable=False)
+    field_status_json: Mapped[str] = mapped_column("FieldStatusJson", Unicode(None), nullable=False, server_default=text("N'{}'"))
     extraction_status: Mapped[str] = mapped_column("ExtractionStatus", String(24), nullable=False, server_default=text("'Completed'"))
     validation_status: Mapped[str] = mapped_column("ValidationStatus", String(24), nullable=False, server_default=text("'Validated'"))
     record_status: Mapped[str] = mapped_column("RecordStatus", String(24), nullable=False, server_default=text("'Pending'"))
@@ -101,7 +105,7 @@ class ShiftProduction(Base):
     shift_ic_signature: Mapped[str | None] = mapped_column("ShiftICSignature", Unicode(150))
     shift_start_time: Mapped[datetime | None] = mapped_column("ShiftStartTime", DateTime(timezone=True))
     shift_end_time: Mapped[datetime | None] = mapped_column("ShiftEndTime", DateTime(timezone=True))
-    remarks: Mapped[str | None] = mapped_column("Remarks", UnicodeText)
+    remarks: Mapped[str | None] = mapped_column("Remarks", Unicode(None))
 
     production: Mapped[ProductionHeader] = relationship(back_populates="shifts")
     hourly_records: Mapped[list["HourlyProduction"]] = relationship(back_populates="shift", cascade="all, delete-orphan")
@@ -124,6 +128,7 @@ class HourlyProduction(Base):
         CheckConstraint("RejectedShots IS NULL OR RejectedShots >= 0", name="CK_HourlyProduction_RejectedShots"),
         CheckConstraint("TotalBreakdownMinutes IS NULL OR TotalBreakdownMinutes >= 0", name="CK_HourlyProduction_BreakdownMinutes"),
         CheckConstraint("ValidationStatus IN ('ReviewRequired', 'Validated', 'Approved')", name="CK_HourlyProduction_ValidationStatus"),
+        CheckConstraint("ISJSON(FieldStatusJson) = 1", name="CK_HourlyProduction_FieldStatusJson"),
         CheckConstraint("RecordStatus IN ('Active', 'Superseded')", name="CK_HourlyProduction_RecordStatus"),
         CheckConstraint("HourEndDateTime IS NULL OR HourStartDateTime IS NULL OR HourEndDateTime > HourStartDateTime", name="CK_HourlyProduction_TimeRange"),
         Index(
@@ -140,6 +145,7 @@ class HourlyProduction(Base):
     record_type: Mapped[str] = mapped_column("RecordType", String(16), nullable=False)
     hour_number: Mapped[int | None] = mapped_column("HourNumber", SmallInteger)
     record_key: Mapped[str] = mapped_column("RecordKey", String(200), nullable=False)
+    field_status_json: Mapped[str] = mapped_column("FieldStatusJson", Unicode(None), nullable=False, server_default=text("N'{}'"))
     hour_start_datetime: Mapped[datetime | None] = mapped_column("HourStartDateTime", DateTime(timezone=True))
     hour_end_datetime: Mapped[datetime | None] = mapped_column("HourEndDateTime", DateTime(timezone=True))
     shot_counter: Mapped[int | None] = mapped_column("ShotCounter", BigInteger)
@@ -156,7 +162,7 @@ class HourlyProduction(Base):
     breakdown_code: Mapped[str | None] = mapped_column("BreakdownCode", Unicode(32))
     breakdown_reason: Mapped[str | None] = mapped_column("BreakdownReason", Unicode(250))
     produced_parts: Mapped[int | None] = mapped_column("ProducedParts", BigInteger)
-    remarks: Mapped[str | None] = mapped_column("Remarks", UnicodeText)
+    remarks: Mapped[str | None] = mapped_column("Remarks", Unicode(None))
 
     shift: Mapped[ShiftProduction | None] = relationship(back_populates="hourly_records")
     rejection_details: Mapped[list["RejectionDetail"]] = relationship(back_populates="hourly_record", cascade="all, delete-orphan")
@@ -245,8 +251,8 @@ class ValidationError(Base):
     validation_error_id: Mapped[int] = mapped_column("ValidationErrorID", Integer, primary_key=True, autoincrement=True)
     production_id: Mapped[int] = mapped_column("ProductionID", Integer, ForeignKey("ProductionHeader.ProductionID"), nullable=False)
     field_name: Mapped[str] = mapped_column("FieldName", Unicode(150), nullable=False)
-    extracted_value: Mapped[str | None] = mapped_column("ExtractedValue", UnicodeText)
-    corrected_value: Mapped[str | None] = mapped_column("CorrectedValue", UnicodeText)
+    extracted_value: Mapped[str | None] = mapped_column("ExtractedValue", Unicode(None))
+    corrected_value: Mapped[str | None] = mapped_column("CorrectedValue", Unicode(None))
     error_message: Mapped[str] = mapped_column("ErrorMessage", Unicode(1000), nullable=False)
     resolution_status: Mapped[str] = mapped_column("ResolutionStatus", String(24), nullable=False, server_default=text("'Open'"))
     created_at: Mapped[datetime] = mapped_column("CreatedAt", DateTime(timezone=True), nullable=False, server_default=func.sysutcdatetime())

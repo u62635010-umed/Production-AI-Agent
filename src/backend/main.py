@@ -12,8 +12,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.config import Settings
+from src.database.connection import create_session_factory, create_sql_server_engine
+from src.database.repository import (
+    ConcurrentDatabaseConflict,
+    DuplicateImageError as DatabaseDuplicateImageError,
+    MasterDataError,
+    RecordConflictError as DatabaseRecordConflictError,
+    SQLProductionRepository,
+)
 from src.excel_manager import ExcelManager
 from src.image_processor import MAX_IMAGE_BYTES, process_image
 from src.schemas import ProductionReport
@@ -55,10 +64,11 @@ def _request_id(request: Request) -> str:
     return getattr(request.state, "request_id", "unknown")
 
 
-def _error(request: Request, code: str, message: str, status_code: int) -> JSONResponse:
+def _error(request: Request, code: str, message: str, status_code: int, data: Any | None = None) -> JSONResponse:
     body = APIEnvelope(
         success=False,
         request_id=_request_id(request),
+        data=data,
         error=APIError(code=code, message=message),
     )
     return JSONResponse(status_code=status_code, content=body.model_dump())
@@ -68,6 +78,7 @@ def create_app(
     settings: Settings | None = None,
     manager_factory: Callable[[], ExcelManager] | None = None,
     extractor: Callable[..., ProductionReport] | None = None,
+    database_repository_factory: Callable[[], SQLProductionRepository] | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(
@@ -78,6 +89,10 @@ def create_app(
     app.state.settings = settings
     app.state.manager_factory = manager_factory or ExcelManager
     app.state.extractor = extractor or extract_report
+    app.state.database_repository_factory = database_repository_factory
+    if settings.sql_enabled and database_repository_factory is None:
+        app.state.sql_engine = create_sql_server_engine(settings)
+        app.state.sql_session_factory = create_session_factory(app.state.sql_engine)
 
     @app.middleware("http")
     async def request_context(request: Request, call_next):
@@ -93,7 +108,7 @@ def create_app(
         detail = exc.detail if isinstance(exc.detail, dict) else {}
         code = detail.get("code", "http_error")
         message = detail.get("message", "The request could not be completed.")
-        return _error(request, code, message, exc.status_code)
+        return _error(request, code, message, exc.status_code, detail.get("data"))
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_handler(request: Request, exc: RequestValidationError):
@@ -253,6 +268,117 @@ def create_app(
     async def confirm(request: Request, payload: ConfirmRequest):
         started = time.perf_counter()
         manager = request.app.state.manager_factory()
+        repository_factory = request.app.state.database_repository_factory
+        if repository_factory is not None:
+            repository = repository_factory()
+        elif request.app.state.settings.sql_enabled:
+            repository = SQLProductionRepository(request.app.state.sql_session_factory)
+        else:
+            repository = None
+
+        database_result = None
+        if repository is not None:
+            try:
+                database_result = repository.find_by_image_hash(
+                    payload.report, payload.image_hash, payload.filename
+                )
+            except DatabaseDuplicateImageError:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "duplicate_image", "message": "This image was already confirmed with different reviewed data."},
+                )
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail={"code": "invalid_production_data", "message": str(exc)},
+                ) from exc
+            except SQLAlchemyError as exc:
+                logger.error("SQL lookup failed request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+                raise HTTPException(
+                    status_code=503,
+                    detail={"code": "sql_server_unavailable", "message": "SQL Server could not confirm this production record."},
+                ) from exc
+
+            try:
+                workbook_conflicts = manager.inspect_conflicts(payload.report, payload.image_hash)
+            except Exception as exc:
+                logger.error("Excel preflight failed request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+                raise HTTPException(
+                    status_code=503,
+                    detail={"code": "excel_preflight_failed", "message": "The existing workbook could not be checked safely."},
+                ) from exc
+
+            if workbook_conflicts.get("duplicate_image"):
+                if database_result is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail={"code": "duplicate_image", "message": "This image already exists in Excel and has not been reconciled with SQL Server."},
+                    )
+                if database_result.excel_sync_status != "Completed":
+                    count = database_result.excel_record_count or max(1, database_result.expected_record_count)
+                    try:
+                        repository.mark_excel_synced(database_result.production_id, count)
+                    except SQLAlchemyError as exc:
+                        logger.error("SQL sync status update failed request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+                        raise HTTPException(
+                            status_code=202,
+                            detail={
+                                "code": "excel_sync_status_pending",
+                                "message": "Excel already contains the record; retry to finish SQL sync bookkeeping.",
+                                "data": {"production_id": database_result.production_id, "saved": True},
+                            },
+                        ) from exc
+                return APIEnvelope(
+                    success=True,
+                    request_id=_request_id(request),
+                    source="sql_server",
+                    cached=False,
+                    processing_time_seconds=round(time.perf_counter() - started, 4),
+                    data={
+                        "saved": True,
+                        "already_confirmed": True,
+                        "records_added": database_result.excel_record_count or max(1, database_result.expected_record_count),
+                        "backup_path": None,
+                        "production_id": database_result.production_id,
+                    },
+                )
+
+            if workbook_conflicts.get("conflicts") and not payload.allow_correction:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "production_conflict", "message": "A matching active production row already exists."},
+                )
+
+            if database_result is None or database_result.excel_sync_status != "Completed":
+                try:
+                    database_result = repository.save_confirmed_report(
+                        payload.report,
+                        payload.image_hash,
+                        payload.filename,
+                        payload.allow_correction,
+                    )
+                except (DatabaseDuplicateImageError, DatabaseRecordConflictError, ConcurrentDatabaseConflict) as exc:
+                    raise HTTPException(
+                        status_code=409,
+                        detail={"code": "production_conflict", "message": "A matching production image or active row already exists."},
+                    ) from exc
+                except MasterDataError as exc:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={"code": "master_data_not_configured", "message": f"Configure the extracted {exc.kind} codes in SQL Server master data before confirming."},
+                    ) from exc
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={"code": "invalid_production_data", "message": str(exc)},
+                    ) from exc
+                except SQLAlchemyError as exc:
+                    logger.error("SQL save failed request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+                    raise HTTPException(
+                        status_code=503,
+                        detail={"code": "sql_server_unavailable", "message": "SQL Server could not save this production record."},
+                    ) from exc
+
         result = build_workflow(manager=manager, settings=request.app.state.settings).invoke(
             {
                 "report": payload.report.model_dump(),
@@ -270,10 +396,36 @@ def create_app(
                     status_code=409,
                     detail={"code": "production_conflict", "message": "A matching production record already exists."},
                 )
+            if repository is not None and database_result is not None:
+                try:
+                    repository.mark_excel_failed(database_result.production_id)
+                except SQLAlchemyError as exc:
+                    logger.error("SQL failure status update failed request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+                raise HTTPException(
+                    status_code=202,
+                    detail={
+                        "code": "excel_sync_pending",
+                        "message": "SQL Server saved the confirmed report, but the Excel update needs a retry.",
+                        "data": {"production_id": database_result.production_id, "saved": False, "excel_sync_status": "Pending"},
+                    },
+                )
             raise HTTPException(
                 status_code=500,
                 detail={"code": "confirmation_failed", "message": "The production record could not be saved."},
             )
+        if repository is not None and database_result is not None:
+            try:
+                repository.mark_excel_synced(database_result.production_id, result.get("records_added", 0))
+            except SQLAlchemyError as exc:
+                logger.error("SQL sync status update failed request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+                raise HTTPException(
+                    status_code=202,
+                    detail={
+                        "code": "excel_sync_status_pending",
+                        "message": "Excel was updated; retry confirmation to finish SQL sync bookkeeping.",
+                        "data": {"production_id": database_result.production_id, "saved": False, "excel_sync_status": "Pending"},
+                    },
+                ) from exc
         return APIEnvelope(
             success=True,
             request_id=_request_id(request),
@@ -284,6 +436,7 @@ def create_app(
                 "saved": True,
                 "records_added": result.get("records_added", 0),
                 "backup_path": Path(result["backup_path"]).name if result.get("backup_path") else None,
+                **({"production_id": database_result.production_id} if database_result is not None else {}),
             },
         )
 

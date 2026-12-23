@@ -41,6 +41,11 @@ class ShiftMetadata(BaseModel):
 
     shift_number: int
     shift_time_range: str | None = None
+    component_name: str | None = None
+    number_of_cavities: int | None = None
+    target: int | None = None
+    target_unit: str | None = None
+    operator_name: str | None = None
     heat_number: str | None = None
     remarks: str | None = None
     operator_signature: str | None = None

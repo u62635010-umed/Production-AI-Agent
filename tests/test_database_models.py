@@ -51,6 +51,8 @@ def test_table_ddl_compiles_for_microsoft_sql_server():
     assert "DATETIMEOFFSET" in sql
     assert "[ProductionDate] DATE NOT NULL" in sql
     assert "NVARCHAR" in sql
+    assert "NVARCHAR(max)" in sql
+    assert "NTEXT" not in sql
     assert "CREATE TABLE [ProductionHeader]" in sql
     assert "DROP TABLE" not in sql.upper()
 

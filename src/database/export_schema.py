@@ -22,7 +22,9 @@ def render_tables() -> str:
     ]
     dialect = mssql.dialect()
     for table in Base.metadata.sorted_tables:
-        create_statement = str(CreateTable(table).compile(dialect=dialect)).strip()
+        create_statement = "\n".join(
+            line.expandtabs(4).rstrip() for line in str(CreateTable(table).compile(dialect=dialect)).strip().splitlines()
+        )
         chunks.extend(
             [
                 f"IF OBJECT_ID(N'dbo.{table.name}', N'U') IS NULL",
@@ -45,7 +47,9 @@ def render_indexes() -> str:
     dialect = mssql.dialect()
     for table in Base.metadata.sorted_tables:
         for index in sorted(table.indexes, key=lambda item: item.name or ""):
-            create_statement = str(CreateIndex(index).compile(dialect=dialect)).strip()
+            create_statement = "\n".join(
+                line.expandtabs(4).rstrip() for line in str(CreateIndex(index).compile(dialect=dialect)).strip().splitlines()
+            )
             chunks.extend(
                 [
                     f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{index.name}' AND object_id = OBJECT_ID(N'dbo.{table.name}'))",

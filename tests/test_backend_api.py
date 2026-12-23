@@ -10,6 +10,7 @@ from PIL import Image
 
 from src.backend.main import create_app
 from src.config import Settings
+from src.database.repository import DatabaseSaveResult
 from src.excel_manager import ExcelManager
 from src.schemas import ProductionReport
 
@@ -45,7 +46,11 @@ def valid_report() -> dict:
     }
 
 
-def make_client(tmp_path: Path, workbook_path: Path | None = None) -> TestClient:
+def make_client(
+    tmp_path: Path,
+    workbook_path: Path | None = None,
+    database_repository_factory=None,
+) -> TestClient:
     settings = Settings(base_dir=tmp_path, api_key="test-api-key", gemini_api_key="mock-key")
 
     def fake_extract(_image: bytes, _mime_type: str, _settings: Settings) -> ProductionReport:
@@ -56,7 +61,14 @@ def make_client(tmp_path: Path, workbook_path: Path | None = None) -> TestClient
             raise AssertionError("The manager should only be constructed for confirmation.")
         return ExcelManager(workbook_path, settings)
 
-    return TestClient(create_app(settings=settings, manager_factory=manager_factory, extractor=fake_extract))
+    return TestClient(
+        create_app(
+            settings=settings,
+            manager_factory=manager_factory,
+            extractor=fake_extract,
+            database_repository_factory=database_repository_factory,
+        )
+    )
 
 
 def test_health_and_request_id_are_available_without_api_key(tmp_path: Path):
@@ -154,3 +166,44 @@ def test_confirmation_uses_existing_excel_workflow_in_temp_copy(tmp_path: Path):
     assert saved["Production Data"]["X2"].value == 10
     assert "Quality" in saved.sheetnames
     saved.close()
+
+
+def test_sql_confirm_sync_is_idempotent_across_excel_retry(tmp_path: Path):
+    workbook_path = tmp_path / "production_sheet.xlsx"
+    copy2(Path(__file__).resolve().parents[1] / "Templates" / "production_sheet.template.xlsx", workbook_path)
+
+    class FakeRepository:
+        result = None
+        marks = []
+
+        def find_by_image_hash(self, _report, _image_hash, _filename):
+            return self.result
+
+        def save_confirmed_report(self, _report, _image_hash, _filename, _allow_correction):
+            self.result = DatabaseSaveResult(91, True, "Pending", 0, 1)
+            return self.result
+
+        def mark_excel_synced(self, production_id, record_count):
+            self.marks.append((production_id, record_count))
+            self.result = DatabaseSaveResult(production_id, False, "Completed", record_count, 1)
+
+        def mark_excel_failed(self, _production_id):
+            raise AssertionError("The successful synthetic Excel save should not be marked failed.")
+
+    repository = FakeRepository()
+    client = make_client(tmp_path, workbook_path, database_repository_factory=lambda: repository)
+    request_body = {
+        "report": valid_report(),
+        "image_hash": "f" * 64,
+        "filename": "synthetic-confirmation.png",
+    }
+    headers = {"X-API-Key": "test-api-key"}
+    first = client.post("/api/v1/confirm", headers=headers, json=request_body)
+    second = client.post("/api/v1/confirm", headers=headers, json=request_body)
+
+    assert first.status_code == 200
+    assert first.json()["data"]["production_id"] == 91
+    assert first.json()["data"]["saved"] is True
+    assert second.status_code == 200
+    assert second.json()["data"]["already_confirmed"] is True
+    assert repository.marks == [(91, 1)]

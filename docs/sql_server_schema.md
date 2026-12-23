@@ -39,7 +39,8 @@ so one hour can contain more than one code.
 - Corrections create a new production header linked by
   `CorrectionOfProductionID`. Approved records are not replaced implicitly.
 - `ExcelSyncStatus` and `ExcelRecordCount` track the recoverable SQL-to-Excel
-  save sequence introduced in the next integration phase.
+  save sequence. A repeated confirm request reuses the same SQL payload and
+  repairs or finishes workbook sync without inserting the SQL rows twice.
 - The normalized rejection and breakdown detail tables reference their master
   tables. The printed code legends must be reviewed and loaded as master data
   before code-bearing production records can be saved.
@@ -72,8 +73,9 @@ authentication. `SQL_ODBC_DRIVER` must match an installed Microsoft ODBC
 Driver. TLS encryption is enabled by default; keep
 `SQL_TRUST_SERVER_CERTIFICATE=no` when using a trusted server certificate.
 
-The current API confirmation flow still uses the existing Excel service. The
-schema and connection pool are ready; SQL repository writes are implemented in
-the following database integration phase so the existing Excel mapping remains
-the single Excel adapter contract.
+When `SQL_ENABLED=false`, API confirmation keeps the existing Excel-only save
+path. When enabled, it validates and commits the normalized SQL record first,
+then calls the existing Excel workflow. The workbook mapping remains unchanged.
+If the Excel write or sync-status update fails, the SQL header remains marked
+pending or failed so a retry can finish the workflow.
 

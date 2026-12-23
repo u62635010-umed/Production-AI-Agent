@@ -229,13 +229,20 @@ class ExcelManager:
         report_review = data.get("review_required", [])
         shift_rows = [
             shift for shift in data.get("shifts", [])
-            if any(shift.get(field) for field in ("heat_number", "remarks", "operator_signature", "shift_ic_signature"))
+            if any(
+                shift.get(field) is not None
+                for field in (
+                    "component_name", "number_of_cavities", "target", "target_unit", "operator_name",
+                    "heat_number", "remarks", "operator_signature", "shift_ic_signature",
+                )
+            )
         ]
         source_records = data.get("records") or [
             ProductionRecord(record_type="shift_total", shift_number=shift["shift_number"]).model_dump()
             for shift in shift_rows
         ] or [ProductionRecord(record_type="report").model_dump()]
         shift_lookup = {shift.shift_number: shift.model_dump() for shift in report.shifts}
+        shift_index_lookup = {shift.shift_number: index for index, shift in enumerate(report.shifts)}
         rows = []
         for index, record in enumerate(source_records):
             record_missing = list(record.get("missing_fields", [])) + list(report_missing)
@@ -256,6 +263,18 @@ class ExcelManager:
                 value = record.get(field)
                 values[field] = 0 if value is None and status == "missing" else value
 
+            for field in ("component_name", "number_of_cavities", "target", "target_unit", "operator_name"):
+                shift_value = shift_metadata.get(field)
+                if shift_value is not None:
+                    shift_index = shift_index_lookup.get(record.get("shift_number"), record.get("shift_number"))
+                    path = f"shifts[{shift_index}].{field}"
+                    shift_missing = [item for item in record_missing if str(item).lower().startswith(path.lower())]
+                    shift_review = [item for item in record_review if str(item).lower().startswith(path.lower())]
+                    status = field_status(shift_value, path, shift_missing, shift_review, field)
+                    field_statuses[path] = status
+                    if field in NUMERIC_REPORT_FIELDS:
+                        values[field] = 0 if status == "missing" else shift_value
+
             row = {
                 "record_id": f"{image_hash[:12]}-{index + 1:03d}",
                 "record_key": self.record_key(data.get("production_date"), data.get("machine_id"), record),
@@ -265,11 +284,23 @@ class ExcelManager:
                 "confirmed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "production_date": data.get("production_date"),
                 "machine_id": data.get("machine_id"),
-                "component_name": data.get("component_name"),
+                "component_name": (
+                    shift_metadata["component_name"]
+                    if shift_metadata.get("component_name") is not None
+                    else data.get("component_name")
+                ),
                 "number_of_cavities": values["number_of_cavities"],
                 "target": values["target"],
-                "target_unit": data.get("target_unit"),
-                "operator_name": data.get("operator_name"),
+                "target_unit": (
+                    shift_metadata["target_unit"]
+                    if shift_metadata.get("target_unit") is not None
+                    else data.get("target_unit")
+                ),
+                "operator_name": (
+                    shift_metadata["operator_name"]
+                    if shift_metadata.get("operator_name") is not None
+                    else data.get("operator_name")
+                ),
                 "record_type": record.get("record_type", "hourly"),
                 "shift_number": record.get("shift_number"),
                 "shift_time_range": SHIFT_TIME_RANGES.get(record.get("shift_number")),

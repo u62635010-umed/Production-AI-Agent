@@ -53,18 +53,27 @@ def validate_report(report: ProductionReport | dict) -> ProductionReport:
         issues.append(f"production_date: {date_issue}")
     for record_index, record in enumerate(data.get("records", [])):
         issues.extend(f"records[{record_index}].{item}" for item in record.get("review_required", []))
+    seen_shifts = set()
     for index, shift in enumerate(data.get("shifts", [])):
         if shift.get("shift_number") not in {1, 2, 3}:
             issues.append(f"shifts[{index}].shift_number: expected Shift 1, Shift 2, or Shift 3.")
         else:
+            if shift["shift_number"] in seen_shifts:
+                issues.append(f"shifts[{index}].shift_number: duplicate shift block was extracted.")
+            seen_shifts.add(shift["shift_number"])
             # These times are printed on the form and should not be inferred from handwriting.
             shift["shift_time_range"] = SHIFT_TIME_RANGES[shift["shift_number"]]
+        for field in ("number_of_cavities", "target"):
+            value = shift.get(field)
+            if value is not None and value < 0:
+                issues.append(f"shifts[{index}].{field}: negative values are not valid; review the extracted value.")
 
     for field in NUMERIC_REPORT_FIELDS:
         value = data.get(field)
         if value is not None and value < 0:
             issues.append(f"{field}: negative values are not valid; review the extracted value.")
 
+    seen_record_keys = set()
     for index, record in enumerate(data.get("records", [])):
         path = f"records[{index}]"
         for field in NUMERIC_RECORD_FIELDS:
@@ -80,6 +89,16 @@ def validate_report(report: ProductionReport | dict) -> ProductionReport:
         hour = record.get("hour_number")
         if record.get("record_type") == "hourly" and (hour is None or hour not in range(1, 9)):
             issues.append(f"{path}.hour_number: identify the printed hourly row from 1 through 8.")
+        if record.get("record_type") == "hourly" and shift is not None and hour in range(1, 9):
+            key = (shift, "hourly", hour)
+            if key in seen_record_keys:
+                issues.append(f"{path}: duplicate hourly record for Shift {shift}, row {hour}.")
+            seen_record_keys.add(key)
+        elif record.get("record_type") == "shift_total" and shift is not None:
+            key = (shift, "shift_total", None)
+            if key in seen_record_keys:
+                issues.append(f"{path}: duplicate shift total for Shift {shift}.")
+            seen_record_keys.add(key)
         totals = [record.get("total_shots"), record.get("ok_shots"), record.get("rejected_shots")]
         if all(value is not None and value >= 0 for value in totals) and totals[0] != totals[1] + totals[2]:
             issues.append(f"{path}: total_shots does not equal ok_shots + rejected_shots; check units and handwriting.")

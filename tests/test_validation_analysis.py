@@ -94,3 +94,22 @@ def test_target_achievement_is_not_combined_across_machines():
     result = calculate_production_summary(rows)
     assert result["daily"][0]["target_achievement_pct"] is None
     assert result["kpis"]["target_achievement_percentage"] is None
+
+
+def test_validation_flags_duplicate_shift_and_hour_keys():
+    report = ProductionReport.model_validate(
+        {
+            "production_date": "2026-11-16",
+            "machine_id": "M-10",
+            "shifts": [{"shift_number": 1}, {"shift_number": 1}],
+            "records": [
+                {"record_type": "hourly", "shift_number": 1, "hour_number": 1},
+                {"record_type": "hourly", "shift_number": 1, "hour_number": 1},
+            ],
+        }
+    )
+
+    checked = validate_report(report)
+
+    assert any("duplicate shift block" in issue for issue in checked.review_required)
+    assert any("duplicate hourly record" in issue for issue in checked.review_required)

@@ -421,7 +421,8 @@ with tabs[1]:
                         "records_added": result.get("records_added", 0), "backup": result.get("backup_path"),
                         "filename": item["filename"],
                     }
-                    st.success(f"Updated {workbook_path.name} in Templates with {result.get('records_added', 0)} row(s). Backup: {result.get('backup_path')}")
+                    backup_text = f" Backup: {result['backup_path']}" if result.get("backup_path") else ""
+                    st.success(f"Updated {workbook_path.name} in Templates with {result.get('records_added', 0)} row(s).{backup_text}")
                     del st.session_state.pending_reports[selected]
                     st.rerun()
                 elif result.get("error"):

@@ -171,3 +171,56 @@ def test_confirmed_record_preserves_excel_mapping_and_template(tmp_path: Path):
     assert "Production Audit" in result.sheetnames
     assert len(result["Charts"]._charts) == 5
     result.close()
+
+
+def test_shift_specific_values_use_existing_excel_columns_without_cross_shift_copy(tmp_path: Path):
+    project_root = Path(__file__).resolve().parents[1]
+    output_path = tmp_path / "Templates" / "production_sheet.xlsx"
+    output_path.parent.mkdir()
+    shutil.copy2(project_root / "Templates" / "production_sheet.template.xlsx", output_path)
+    manager = ExcelManager(output_path, Settings(base_dir=tmp_path))
+    report = ProductionReport.model_validate(
+        {
+            "production_date": "2026-11-16",
+            "machine_id": "M-10",
+            "shifts": [
+                {
+                    "shift_number": 1,
+                    "component_name": "Shift One Part",
+                    "number_of_cavities": 2,
+                    "target": 100,
+                    "target_unit": "shots",
+                    "operator_name": "Operator One",
+                },
+                {
+                    "shift_number": 2,
+                    "component_name": "Shift Two Part",
+                    "number_of_cavities": 4,
+                    "target": 200,
+                    "target_unit": "shots",
+                    "operator_name": "Operator Two",
+                },
+            ],
+            "records": [
+                {"record_type": "hourly", "shift_number": 1, "hour_number": 1, "total_shots": 10, "ok_shots": 9, "rejected_shots": 1},
+                {"record_type": "hourly", "shift_number": 2, "hour_number": 1, "total_shots": 20, "ok_shots": 19, "rejected_shots": 1},
+            ],
+        }
+    )
+
+    session = manager.begin_session()
+    manager.append_report(session, report, "c" * 64, "two-shift-synthetic.png")
+    rows = manager.history_rows_from_sheet(manager._history(session.workbook))
+    summary = calculate_production_summary(rows)
+    update_summary_sheet(session.workbook, summary, manager.summary_sheet)
+    update_charts(session.workbook, summary, manager.charts_sheet, manager.summary_sheet)
+    manager.commit(session)
+    session.workbook.close()
+
+    result = load_workbook(output_path, data_only=False)
+    history = result["Production Data"]
+    assert [history.cell(row, 9).value for row in (2, 3)] == ["Shift One Part", "Shift Two Part"]
+    assert [history.cell(row, 10).value for row in (2, 3)] == [2, 4]
+    assert [history.cell(row, 11).value for row in (2, 3)] == [100, 200]
+    assert [history.cell(row, 13).value for row in (2, 3)] == ["Operator One", "Operator Two"]
+    result.close()
