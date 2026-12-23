@@ -5,7 +5,7 @@ from io import BytesIO
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 
-SUPPORTED_FORMATS = {"JPEG", "PNG"}
+SUPPORTED_FORMATS = {"JPEG", "PNG", "WEBP"}
 MAX_IMAGE_BYTES = 30 * 1024 * 1024
 MAX_IMAGE_EDGE = 4096
 
@@ -19,7 +19,7 @@ def process_image(image_bytes: bytes, rotation_degrees: int = 0) -> tuple[bytes,
     try:
         with Image.open(BytesIO(image_bytes)) as source:
             if source.format not in SUPPORTED_FORMATS:
-                raise ValueError("Unsupported image. Upload a JPG, JPEG, or PNG file.")
+                raise ValueError("Unsupported image. Upload a JPG, JPEG, PNG, or WEBP file.")
             image = ImageOps.exif_transpose(source).convert("RGB")
             rotation = int(rotation_degrees) % 360
             if rotation not in {0, 90, 180, 270}:

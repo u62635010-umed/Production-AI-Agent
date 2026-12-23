@@ -153,7 +153,7 @@ def demo_report() -> ProductionReport:
         "operator_name": "DEMO OPERATOR",
         "shifts": [{
             "shift_number": 1,
-            "shift_time_range": "07:00 AM to 03:30 PM",
+            "shift_time_range": "07:00 AM to 03:00 PM",
             "heat_number": "DEMO-HEAT",
             "remarks": "DEMO ONLY",
         }],

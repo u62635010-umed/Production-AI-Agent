@@ -24,6 +24,14 @@ def test_uploaded_image_is_processed_and_rotated():
         assert image.format == "PNG"
 
 
+def test_uploaded_webp_image_is_processed():
+    stream = BytesIO()
+    Image.new("RGB", (32, 24), "white").save(stream, format="WEBP")
+    result, mime = process_image(stream.getvalue())
+    assert result
+    assert mime == "image/png"
+
+
 def test_unreadable_image_has_clear_error():
     with pytest.raises(ValueError, match="could not be read"):
         process_image(b"not an image")

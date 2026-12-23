@@ -1,0 +1,67 @@
+// Create these as measures in Power BI after loading the views in sql/views.sql
+
+Total Production =
+SUM ( FactHourlyProduction[TotalShots] )
+
+Total OK Shots =
+SUM ( FactHourlyProduction[OKShots] )
+
+Total Rejection =
+SUM ( FactHourlyProduction[RejectedShots] )
+
+Rejection Percentage =
+DIVIDE ( [Total Rejection], [Total Production] )
+
+Quality Percentage =
+DIVIDE ( [Total OK Shots], [Total OK Shots] + [Total Rejection] )
+
+Total Downtime =
+SUM ( FactHourlyProduction[TotalBreakdownMinutes] )
+
+Production Target Shots =
+SUM ( FactShiftTarget[ProductionTargetShots] )
+
+Target Achievement =
+DIVIDE ( [Total Production], [Production Target Shots] )
+
+Previous Month Production =
+CALCULATE (
+    [Total Production],
+    DATEADD ( DimDate[CalendarDate], -1, MONTH )
+)
+
+Previous Quarter Production =
+CALCULATE (
+    [Total Production],
+    DATEADD ( DimDate[CalendarDate], -1, QUARTER )
+)
+
+MoM Growth =
+DIVIDE (
+    [Total Production] - [Previous Month Production],
+    [Previous Month Production]
+)
+
+QoQ Growth =
+DIVIDE (
+    [Total Production] - [Previous Quarter Production],
+    [Previous Quarter Production]
+)
+
+MTD =
+TOTALMTD ( [Total Production], DimDate[CalendarDate] )
+
+QTD =
+TOTALQTD ( [Total Production], DimDate[CalendarDate] )
+
+YTD =
+TOTALYTD ( [Total Production], DimDate[CalendarDate] )
+
+Machine Ranking =
+RANKX (
+    ALL ( DimMachine[MachineID] ),
+    [Total Production],
+    ,
+    DESC,
+    DENSE
+)

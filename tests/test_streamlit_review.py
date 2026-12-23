@@ -16,7 +16,7 @@ def test_review_edit_clears_date_warning_and_enables_confirmation():
                 "machine_id": "REVIEW-TEST",
                 "number_of_cavities": 2,
                 "target": 600,
-                "shifts": [{"shift_number": 1, "shift_time_range": "07:00 AM to 03:30 PM"}],
+                "shifts": [{"shift_number": 1, "shift_time_range": "07:00 AM to 03:00 PM"}],
                 "records": [{
                     "record_type": "hourly",
                     "shift_number": 1,
