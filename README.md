@@ -76,6 +76,10 @@ For a direct API check, use a non-production image and replace the placeholder k
 curl.exe -H "X-API-Key: replace-with-a-long-random-local-secret" -F "file=@sample.png" http://127.0.0.1:8000/api/v1/extract
 ```
 
+## SQL Server schema foundation
+
+The additive SQL Server schema is under `src/database/sql`. In SSMS, run `create_database.sql` while connected to `master`, then run `tables.sql` and `indexes.sql` against `ProductionAnalyticsDB`. These scripts create missing objects and do not drop or truncate existing tables. Set the `SQL_*` values in the private `.env` to enable SQL Server connections. See [the schema guide](docs/sql_server_schema.md) for authentication setup and the ER diagram.
+
 ## Data and privacy
 
 Production workbooks, generated backups and logs, uploaded photographs, `.env`, virtual environments, and cache folders are excluded by `.gitignore`. Do not add production data, photographs, or API keys to the repository. Uploaded originals are not retained by default; the application can retain them locally when that option is enabled.

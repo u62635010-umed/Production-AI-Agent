@@ -21,6 +21,17 @@ class Settings:
     api_base_url: str = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").strip().rstrip("/")
     api_key: str = os.getenv("API_KEY", "").strip()
     api_timeout_seconds: float = float(os.getenv("API_TIMEOUT_SECONDS", "90"))
+    sql_enabled: bool = os.getenv("SQL_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
+    sql_server: str = os.getenv("SQL_SERVER", "").strip()
+    sql_database: str = os.getenv("SQL_DATABASE", "ProductionAnalyticsDB").strip()
+    sql_auth_mode: str = os.getenv("SQL_AUTH_MODE", "windows").strip().lower()
+    sql_username: str = os.getenv("SQL_USERNAME", "").strip()
+    sql_password: str = os.getenv("SQL_PASSWORD", "")
+    sql_odbc_driver: str = os.getenv("SQL_ODBC_DRIVER", "ODBC Driver 18 for SQL Server").strip()
+    sql_encrypt: str = os.getenv("SQL_ENCRYPT", "yes").strip().lower()
+    sql_trust_server_certificate: bool = os.getenv("SQL_TRUST_SERVER_CERTIFICATE", "no").strip().lower() in {"1", "true", "yes"}
+    sql_pool_size: int = int(os.getenv("SQL_POOL_SIZE", "5"))
+    sql_max_overflow: int = int(os.getenv("SQL_MAX_OVERFLOW", "10"))
 
     @property
     def templates_dir(self) -> Path:

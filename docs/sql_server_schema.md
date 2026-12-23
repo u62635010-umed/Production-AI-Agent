@@ -1,0 +1,79 @@
+# SQL Server schema foundation
+
+The database uses Microsoft SQL Server with SQLAlchemy 2.x and pyodbc. SQL
+authentication and Windows integrated authentication are supported. The
+connection pool checks connections before use and hides SQL parameters from
+engine error output.
+
+## Entity relationships
+
+```mermaid
+erDiagram
+    MachineMaster ||--o{ ProductionHeader : identifies
+    ProductionHeader ||--o{ ShiftProduction : contains
+    ProductionHeader ||--o{ ValidationErrors : records
+    ProductionHeader o|--o{ ProductionHeader : corrected_by
+    ShiftProduction ||--o{ HourlyProduction : contains
+    HourlyProduction ||--o{ RejectionDetails : has
+    RejectionMaster ||--o{ RejectionDetails : classifies
+    HourlyProduction ||--o{ BreakdownDetails : has
+    BreakdownMaster ||--o{ BreakdownDetails : classifies
+    ReportHistory ||--o{ EmailLogs : delivery_history
+```
+
+`ExtractionLogs` and `SchedulerLogs` are operational history tables. A
+production header represents one uploaded report image. Shift fields are
+stored in `ShiftProduction`, and hourly or shift-total measurements are stored
+in `HourlyProduction`. Rejection and breakdown details are separate child rows
+so one hour can contain more than one code.
+
+## Duplicate and correction rules
+
+- `ProductionHeader.ImageHash` is unique, which prevents the same uploaded
+  image from being committed twice.
+- Each hourly row has a business `RecordKey` based on production date, machine,
+  shift, and hour (or shift total). A filtered unique index permits only one
+  active row for that key while retaining superseded correction history.
+- There is no unique constraint on machine and production date alone; a report
+  can contain several shifts and hourly rows.
+- Corrections create a new production header linked by
+  `CorrectionOfProductionID`. Approved records are not replaced implicitly.
+- `ExcelSyncStatus` and `ExcelRecordCount` track the recoverable SQL-to-Excel
+  save sequence introduced in the next integration phase.
+- The normalized rejection and breakdown detail tables reference their master
+  tables. The printed code legends must be reviewed and loaded as master data
+  before code-bearing production records can be saved.
+
+## SQL scripts
+
+The scripts under `src/database/sql` are SQL Server T-SQL. They use
+`OBJECT_ID` and `sys.indexes` checks, and they do not drop or truncate tables.
+They create missing objects and leave existing objects untouched. If a
+database already has a table with a different schema, review a separate
+forward-only migration before applying application writes.
+
+Regenerate the table and index scripts from the ORM model after a deliberate
+schema change:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.database.export_schema
+```
+
+Run `tables.sql` and then `indexes.sql` in SSMS against
+`ProductionAnalyticsDB`. The application does not create or alter SQL Server
+objects during startup.
+
+## Connection configuration
+
+Set `SQL_ENABLED=true`, `SQL_SERVER`, and `SQL_DATABASE` in the private `.env`
+file. Use `SQL_AUTH_MODE=windows` for integrated authentication or
+`SQL_AUTH_MODE=sql` with `SQL_USERNAME` and `SQL_PASSWORD` for SQL
+authentication. `SQL_ODBC_DRIVER` must match an installed Microsoft ODBC
+Driver. TLS encryption is enabled by default; keep
+`SQL_TRUST_SERVER_CERTIFICATE=no` when using a trusted server certificate.
+
+The current API confirmation flow still uses the existing Excel service. The
+schema and connection pool are ready; SQL repository writes are implemented in
+the following database integration phase so the existing Excel mapping remains
+the single Excel adapter contract.
+
