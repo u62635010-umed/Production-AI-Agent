@@ -429,6 +429,13 @@ def test_analytics_routes_require_auth_and_validate_filters(tmp_path):
                 return {"report_id": 32, "file_path": str(outside_file)}
             return None
 
+    class FakeEmailService:
+        def send_report(self, report_id, recipients, dry_run):
+            return {"report_id": report_id, "email_status": "DryRun", "dry_run": dry_run}
+
+        def send_test_email(self, recipients, dry_run):
+            return {"email_status": "DryRun", "dry_run": dry_run}
+
     settings = Settings(base_dir=tmp_path, api_key="analytics-secret", sql_enabled=True)
     app = create_app(
         settings=settings,
@@ -436,6 +443,7 @@ def test_analytics_routes_require_auth_and_validate_filters(tmp_path):
         analytics_service_factory=lambda: FakeAnalytics(),
         report_generator_factory=lambda: FakeGenerator(),
         report_history_repository_factory=lambda: FakeHistory(),
+        email_service_factory=lambda: FakeEmailService(),
     )
     client = TestClient(app)
 
@@ -519,3 +527,19 @@ def test_analytics_routes_require_auth_and_validate_filters(tmp_path):
         headers={"X-API-Key": "analytics-secret"},
     )
     assert outside_download.status_code == 403
+
+    email_dry_run = client.post(
+        "/api/v1/reports/send-email",
+        headers={"X-API-Key": "analytics-secret"},
+        json={"report_id": 31, "recipients": ["ops@example.test"], "dry_run": True},
+    )
+    assert email_dry_run.status_code == 200
+    assert email_dry_run.json()["data"]["email_status"] == "DryRun"
+
+    test_email = client.post(
+        "/api/v1/reports/test-email",
+        headers={"X-API-Key": "analytics-secret"},
+        json={"recipients": ["ops@example.test"]},
+    )
+    assert test_email.status_code == 200
+    assert test_email.json()["data"]["dry_run"] is True

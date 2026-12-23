@@ -47,6 +47,21 @@ class SQLReportHistoryRepository:
             row = session.get(ReportHistory, report_id)
             return self._serialize(row, include_path=True) if row is not None else None
 
+    def find_period(self, report_type: str, start_date: date, end_date: date) -> dict | None:
+        with self.session_factory() as session:
+            row = session.scalar(
+                select(ReportHistory)
+                .where(
+                    ReportHistory.report_type == report_type,
+                    ReportHistory.start_date == start_date,
+                    ReportHistory.end_date == end_date,
+                    ReportHistory.report_status == "Generated",
+                )
+                .order_by(ReportHistory.report_id.desc())
+                .limit(1)
+            )
+            return self._serialize(row, include_path=True) if row is not None else None
+
     @staticmethod
     def _serialize(row: ReportHistory, include_path: bool = False) -> dict:
         result = {

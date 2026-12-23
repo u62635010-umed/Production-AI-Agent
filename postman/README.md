@@ -19,6 +19,11 @@ Confirmation is tested by pytest against a temporary
 workbook; it is omitted from the collection runner because it writes rows to
 the backend's configured workbook.
 
+The report email endpoints are documented in `docs/email_scheduler.md`.
+Their request bodies default to dry-run; use synthetic report IDs and
+recipients when checking the routes. A live email requires deliberate
+environment and request settings and is not part of the Collection Runner.
+
 Run the full Collection Runner after selecting the environment. The collection
 checks status codes, response fields, request IDs, cache metadata, and response
 times where those fields exist. Analytics requests require SQL Server and the

@@ -34,6 +34,7 @@ from src.validation import validate_report
 from src.vision_agent import extract_report
 from src.workflow import build_workflow
 from src.reporting.excel import ReportAlreadyExistsError
+from src.reporting.email import ReportEmailService, SQLEmailLogRepository
 from src.reporting.periods import monthly_period, previous_complete_month, previous_complete_quarter, quarterly_period
 from src.reporting.repository import SQLReportHistoryRepository
 from src.reporting.service import ProductionReportGenerator
@@ -67,6 +68,17 @@ class ConfirmRequest(BaseModel):
     allow_correction: bool = False
 
 
+class EmailRequest(BaseModel):
+    report_id: int = Field(ge=1)
+    recipients: list[str] | None = Field(default=None, max_length=50)
+    dry_run: bool = True
+
+
+class TestEmailRequest(BaseModel):
+    recipients: list[str] | None = Field(default=None, max_length=50)
+    dry_run: bool = True
+
+
 def _request_id(request: Request) -> str:
     return getattr(request.state, "request_id", "unknown")
 
@@ -90,6 +102,7 @@ def create_app(
     analytics_service_factory: Callable[[], SQLAnalyticsService] | None = None,
     report_generator_factory: Callable[[], ProductionReportGenerator] | None = None,
     report_history_repository_factory: Callable[[], SQLReportHistoryRepository] | None = None,
+    email_service_factory: Callable[[], ReportEmailService] | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(
@@ -104,6 +117,7 @@ def create_app(
     app.state.analytics_service_factory = analytics_service_factory
     app.state.report_generator_factory = report_generator_factory
     app.state.report_history_repository_factory = report_history_repository_factory
+    app.state.email_service_factory = email_service_factory
     app.state.extraction_metrics = ExtractionMetrics()
     app.state.extraction_cache = extraction_cache
     if settings.redis_enabled and extraction_cache is None:
@@ -224,6 +238,29 @@ def create_app(
                 detail={"code": "sql_server_unavailable", "message": "SQL Server report history is not configured."},
             )
         return SQLReportHistoryRepository(session_factory)
+
+    def report_email_service(request: Request) -> ReportEmailService:
+        if not request.app.state.settings.sql_enabled:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "sql_server_not_enabled", "message": "SQL-backed email history is not enabled."},
+            )
+        factory = request.app.state.email_service_factory
+        if factory is not None:
+            return factory()
+        session_factory = getattr(request.app.state, "sql_session_factory", None)
+        if session_factory is None:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "sql_server_unavailable", "message": "SQL Server email history is not configured."},
+            )
+        return ReportEmailService(
+            request.app.state.settings,
+            SQLReportHistoryRepository(session_factory),
+            SQLAnalyticsService(session_factory),
+            SQLEmailLogRepository(session_factory),
+            output_dir=request.app.state.settings.output_dir / "reports",
+        )
 
     def analytics_response(request: Request, operation: Callable[[SQLAnalyticsService], dict]) -> APIEnvelope:
         started = time.perf_counter()
@@ -663,6 +700,55 @@ def create_app(
             report_path,
             filename=report_path.name,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    def email_response(request: Request, operation: Callable[[ReportEmailService], dict]) -> APIEnvelope:
+        started = time.perf_counter()
+        try:
+            data = operation(report_email_service(request))
+        except (LookupError, FileNotFoundError) as exc:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "report_not_found", "message": "The report or attachment was not found."},
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "invalid_email_request", "message": str(exc)},
+            ) from exc
+        except SQLAlchemyError as exc:
+            logger.error("Email log SQL failure request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "sql_server_unavailable", "message": "Email delivery history could not be recorded."},
+            ) from exc
+        except Exception as exc:
+            logger.error("Email delivery failed request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "email_delivery_failed", "message": "The report email could not be delivered."},
+            ) from exc
+        return APIEnvelope(
+            success=True,
+            request_id=_request_id(request),
+            data=data,
+            source="email_service",
+            cached=False,
+            processing_time_seconds=round(time.perf_counter() - started, 4),
+        )
+
+    @app.post("/api/v1/reports/send-email", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def send_report_email(request: Request, payload: EmailRequest):
+        return email_response(
+            request,
+            lambda service: service.send_report(payload.report_id, payload.recipients, payload.dry_run),
+        )
+
+    @app.post("/api/v1/reports/test-email", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def send_test_email(request: Request, payload: TestEmailRequest):
+        return email_response(
+            request,
+            lambda service: service.send_test_email(payload.recipients, payload.dry_run),
         )
 
     @app.post("/api/v1/confirm", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])

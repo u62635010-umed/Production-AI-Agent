@@ -82,6 +82,8 @@ The additive SQL Server schema is under `src/database/sql`. In SSMS, run `create
 
 Consolidated monthly and quarterly Excel reports use approved SQL Server data and are saved to `Output/reports` without changing the daily workbook. Generate the previous complete period from the SQL Analytics tab or the reporting API. See [the reporting guide](docs/reporting.md) for report sheets, routes, and file behavior.
 
+Report email is disabled and in dry-run mode by default. The optional APScheduler process runs monthly and quarterly report jobs from SQL Server and can email reports when explicitly enabled. See [the email and scheduler guide](docs/email_scheduler.md) for SMTP configuration, API calls, schedule times, and Windows startup commands.
+
 ## Redis extraction cache
 
 Redis caching is optional and disabled by default. Set `REDIS_ENABLED=true`, `REDIS_URL`, and `REDIS_TTL_SECONDS` in `.env` to enable it. Only validated extraction JSON is cached; a Redis outage falls through to Gemini. See [the cache guide](docs/redis_cache.md) for cache-key scope, force refresh, metrics, and limits.
