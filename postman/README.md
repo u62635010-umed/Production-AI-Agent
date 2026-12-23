@@ -10,12 +10,14 @@ Start FastAPI at `http://127.0.0.1:8000` before running the collection. Image
 extraction calls the configured Gemini service, so use only the included
 synthetic image or other non-confidential test data. Collection Runner requests
 cover health, invalid API key, single and batch extraction, invalid file type,
-and report validation. Confirmation is tested by pytest against a temporary
+and report validation. If SQL Server and `views.sql` are configured, run the
+optional SQL Analytics folder for summary, machine, shift, component,
+rejection Pareto, and breakdown Pareto routes. Confirmation is tested by pytest against a temporary
 workbook; it is omitted from the collection runner because it writes rows to
 the backend's configured workbook.
 
 Run the full Collection Runner after selecting the environment. The collection
 checks status codes, response fields, request IDs, cache metadata, and response
-times where those fields exist. Redis cache hit/miss cases will be added with
-the Redis implementation phase.
+times where those fields exist. Analytics requests require SQL Server and the
+additive reporting views described in `docs/analytics_api.md`.
 

@@ -143,7 +143,7 @@ def test_confirmed_record_preserves_excel_mapping_and_template(tmp_path: Path):
     assert history["M2"].value == "Synthetic Operator"
     assert history["N2"].value == "hourly"
     assert history["O2"].value == 2
-    assert history["P2"].value == "03:30 PM to 11:00 PM"
+    assert history["P2"].value == "03:00 PM to 11:00 PM"
     assert history["Q2"].value == "HEAT-TEST-01"
     assert history["R2"].value == "Operator A"
     assert history["S2"].value == "Supervisor B"

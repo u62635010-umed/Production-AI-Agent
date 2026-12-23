@@ -39,6 +39,32 @@ def test_third_shift_hour_timestamps_cross_midnight_and_keep_production_date():
     assert row.field_status["hour_start_datetime"] == "Calculated"
 
 
+def test_first_shift_uses_the_eight_hour_form_schedule():
+    report = {
+        "production_date": "2026-11-16",
+        "machine_id": "M-10",
+        "records": [
+            {
+                "record_type": "hourly",
+                "shift_number": 1,
+                "hour_number": 8,
+                "shot_counter": 100,
+                "total_shots": 10,
+                "ok_shots": 9,
+                "rejected_shots": 1,
+                "breakdown_minutes": 0,
+            }
+        ],
+    }
+
+    payload = build_database_payload(report, "f" * 64, "shift-one.png")
+
+    assert payload.shifts[0].shift_start_time == datetime.fromisoformat("2026-11-16T07:00:00+05:30")
+    assert payload.shifts[0].shift_end_time == datetime.fromisoformat("2026-11-16T15:00:00+05:30")
+    assert payload.records[0].hour_start_datetime == datetime.fromisoformat("2026-11-16T14:00:00+05:30")
+    assert payload.records[0].hour_end_datetime == datetime.fromisoformat("2026-11-16T15:00:00+05:30")
+
+
 def test_shift_metadata_keeps_different_values_without_cross_shift_copy():
     report = {
         "production_date": "2026-11-16",

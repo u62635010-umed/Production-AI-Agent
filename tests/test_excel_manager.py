@@ -202,7 +202,7 @@ def test_shift_times_use_the_printed_form_schedule():
     report = sample_report().model_dump()
     report["shifts"][0]["shift_time_range"] = "incorrect model guess"
     checked = validate_report(report)
-    assert checked.shifts[0].shift_time_range == "07:00 AM to 03:30 PM"
+    assert checked.shifts[0].shift_time_range == "07:00 AM to 03:00 PM"
 
 
 def test_legacy_empty_history_sheet_is_migrated_without_losing_original_sheets(workbook_env):

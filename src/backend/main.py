@@ -6,8 +6,9 @@ from pathlib import Path
 import time
 from typing import Any, Callable
 from uuid import uuid4
+from datetime import date
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Security, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Security, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
@@ -15,6 +16,7 @@ from starlette.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.config import Settings
+from src.database.analytics import AnalyticsFilters, SQLAnalyticsService
 from src.database.connection import create_session_factory, create_sql_server_engine
 from src.database.repository import (
     ConcurrentDatabaseConflict,
@@ -81,6 +83,7 @@ def create_app(
     extractor: Callable[..., ProductionReport] | None = None,
     database_repository_factory: Callable[[], SQLProductionRepository] | None = None,
     extraction_cache=None,
+    analytics_service_factory: Callable[[], SQLAnalyticsService] | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(
@@ -92,6 +95,7 @@ def create_app(
     app.state.manager_factory = manager_factory or ExcelManager
     app.state.extractor = extractor or extract_report
     app.state.database_repository_factory = database_repository_factory
+    app.state.analytics_service_factory = analytics_service_factory
     app.state.extraction_metrics = ExtractionMetrics()
     app.state.extraction_cache = extraction_cache
     if settings.redis_enabled and extraction_cache is None:
@@ -140,6 +144,64 @@ def create_app(
                 status_code=401,
                 detail={"code": "unauthorized", "message": "A valid API key is required."},
             )
+
+    def get_analytics_filters(
+        start_date: date | None = Query(default=None),
+        end_date: date | None = Query(default=None),
+        machine_id: str | None = Query(default=None, min_length=1, max_length=100),
+        shift_number: int | None = Query(default=None, ge=1, le=3),
+        component_name: str | None = Query(default=None, min_length=1, max_length=200),
+        operator_name: str | None = Query(default=None, min_length=1, max_length=200),
+    ) -> AnalyticsFilters:
+        return AnalyticsFilters(
+            start_date=start_date,
+            end_date=end_date,
+            machine_id=machine_id,
+            shift_number=shift_number,
+            component_name=component_name,
+            operator_name=operator_name,
+        )
+
+    def analytics_service(request: Request) -> SQLAnalyticsService:
+        if not request.app.state.settings.sql_enabled:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "sql_server_not_enabled", "message": "SQL Server analytics are not enabled."},
+            )
+        factory = request.app.state.analytics_service_factory
+        if factory is not None:
+            return factory()
+        session_factory = getattr(request.app.state, "sql_session_factory", None)
+        if session_factory is None:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "sql_server_unavailable", "message": "SQL Server analytics are not configured."},
+            )
+        return SQLAnalyticsService(session_factory)
+
+    def analytics_response(request: Request, operation: Callable[[SQLAnalyticsService], dict]) -> APIEnvelope:
+        started = time.perf_counter()
+        try:
+            data = operation(analytics_service(request))
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "invalid_analytics_filter", "message": str(exc)},
+            ) from exc
+        except SQLAlchemyError as exc:
+            logger.error("Analytics query failed request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "sql_server_unavailable", "message": "SQL Server analytics could not be loaded."},
+            ) from exc
+        return APIEnvelope(
+            success=True,
+            request_id=_request_id(request),
+            data=data,
+            source="sql_server",
+            cached=False,
+            processing_time_seconds=round(time.perf_counter() - started, 4),
+        )
 
     def validate_upload_name(upload: UploadFile) -> str:
         filename = Path(upload.filename or "").name
@@ -309,6 +371,99 @@ def create_app(
             processing_time_seconds=0.0,
             data=checked.model_dump(),
         )
+
+    @app.get("/api/v1/analytics/summary", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def analytics_summary(request: Request, filters: AnalyticsFilters = Depends(get_analytics_filters)):
+        return analytics_response(request, lambda service: service.summary(filters))
+
+    @app.get("/api/v1/analytics/machine", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def analytics_machine(
+        request: Request,
+        filters: AnalyticsFilters = Depends(get_analytics_filters),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ):
+        return analytics_response(request, lambda service: service.grouped("machine", filters, limit, offset))
+
+    @app.get("/api/v1/analytics/shift", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def analytics_shift(
+        request: Request,
+        filters: AnalyticsFilters = Depends(get_analytics_filters),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ):
+        return analytics_response(request, lambda service: service.grouped("shift", filters, limit, offset))
+
+    @app.get("/api/v1/analytics/component", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def analytics_component(
+        request: Request,
+        filters: AnalyticsFilters = Depends(get_analytics_filters),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ):
+        return analytics_response(request, lambda service: service.grouped("component", filters, limit, offset))
+
+    @app.get("/api/v1/analytics/rejection", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def analytics_rejection(
+        request: Request,
+        filters: AnalyticsFilters = Depends(get_analytics_filters),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ):
+        return analytics_response(request, lambda service: service.rejection(filters, limit, offset))
+
+    @app.get("/api/v1/analytics/breakdown", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def analytics_breakdown(
+        request: Request,
+        filters: AnalyticsFilters = Depends(get_analytics_filters),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ):
+        return analytics_response(request, lambda service: service.breakdown(filters, limit, offset))
+
+    @app.get("/api/v1/analytics/hourly", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def analytics_hourly(
+        request: Request,
+        filters: AnalyticsFilters = Depends(get_analytics_filters),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ):
+        return analytics_response(request, lambda service: service.trend("hourly", filters, limit, offset))
+
+    @app.get("/api/v1/analytics/daily", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def analytics_daily(
+        request: Request,
+        filters: AnalyticsFilters = Depends(get_analytics_filters),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ):
+        return analytics_response(request, lambda service: service.trend("daily", filters, limit, offset))
+
+    @app.get("/api/v1/analytics/monthly", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def analytics_monthly(
+        request: Request,
+        filters: AnalyticsFilters = Depends(get_analytics_filters),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ):
+        return analytics_response(request, lambda service: service.trend("monthly", filters, limit, offset))
+
+    @app.get("/api/v1/analytics/quarterly", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def analytics_quarterly(
+        request: Request,
+        filters: AnalyticsFilters = Depends(get_analytics_filters),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ):
+        return analytics_response(request, lambda service: service.trend("quarterly", filters, limit, offset))
+
+    @app.get("/api/v1/analytics/periods", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def analytics_periods(
+        request: Request,
+        filters: AnalyticsFilters = Depends(get_analytics_filters),
+        as_of_date: date | None = Query(default=None),
+    ):
+        return analytics_response(request, lambda service: service.periods(filters, as_of_date))
 
     @app.post("/api/v1/confirm", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
     async def confirm(request: Request, payload: ConfirmRequest):

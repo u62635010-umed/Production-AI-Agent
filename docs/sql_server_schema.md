@@ -60,9 +60,19 @@ schema change:
 .\.venv\Scripts\python.exe -m src.database.export_schema
 ```
 
-Run `tables.sql` and then `indexes.sql` in SSMS against
-`ProductionAnalyticsDB`. The application does not create or alter SQL Server
-objects during startup.
+Run `tables.sql`, `indexes.sql`, then `views.sql` in SSMS against
+`ProductionAnalyticsDB`. The reporting views expose approved production rows
+and normalized rejection and breakdown details for the analytics API. Hourly
+measurements take precedence over a shift-total row for the same shift to
+avoid double counting. The application does not create or alter SQL Server
+objects during startup. See [the analytics API guide](analytics_api.md) for
+routes, filters, and KPI definitions.
+
+`views.sql` creates `vw_DailyProduction`, `vw_MonthlyProduction`,
+`vw_QuarterlyProduction`, `vw_MachinePerformance`, `vw_ShiftPerformance`,
+`vw_ComponentPerformance`, `vw_RejectionAnalysis`, `vw_BreakdownAnalysis`,
+and `vw_ProductionSummary`, in addition to the four approved-row source views.
+The views are additive and leave existing views unchanged.
 
 ## Connection configuration
 

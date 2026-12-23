@@ -68,7 +68,7 @@ Set the same `API_KEY` for Streamlit, or put it in the same local `.env`, then s
 streamlit run app.py
 ```
 
-FastAPI docs are available at `http://127.0.0.1:8000/docs`. `GET /health` is public; the `/api/v1/*` routes require the `X-API-Key` header. Implemented routes are single image extraction, batch image extraction, report validation, and confirmed persistence. Uploads accept JPG, JPEG, PNG, and WEBP and are limited to 30 MB each. `force_refresh` is accepted on extraction requests for API compatibility; Redis caching is a later implementation phase.
+FastAPI docs are available at `http://127.0.0.1:8000/docs`. `GET /health` is public; the `/api/v1/*` routes require the `X-API-Key` header. The API provides single and batch image extraction, report validation, confirmed persistence, and SQL-backed analytics. Uploads accept JPG, JPEG, PNG, and WEBP and are limited to 30 MB each. Optional Redis caching supports `force_refresh` on extraction requests.
 
 For a direct API check, use a non-production image and replace the placeholder key:
 
@@ -78,7 +78,7 @@ curl.exe -H "X-API-Key: replace-with-a-long-random-local-secret" -F "file=@sampl
 
 ## SQL Server schema foundation
 
-The additive SQL Server schema is under `src/database/sql`. In SSMS, run `create_database.sql` while connected to `master`, then run `tables.sql` and `indexes.sql` against `ProductionAnalyticsDB`. These scripts create missing objects and do not drop or truncate existing tables. Set the `SQL_*` values in the private `.env` to enable SQL Server connections. See [the schema guide](docs/sql_server_schema.md) for authentication setup and the ER diagram.
+The additive SQL Server schema is under `src/database/sql`. In SSMS, run `create_database.sql` while connected to `master`, then run `tables.sql`, `indexes.sql`, and `views.sql` against `ProductionAnalyticsDB`. These scripts create missing objects and do not drop or truncate existing tables. Set the `SQL_*` values in the private `.env` to enable SQL Server connections. See [the schema guide](docs/sql_server_schema.md) for authentication setup and the ER diagram, and [the analytics API guide](docs/analytics_api.md) for KPI and filter details.
 
 ## Redis extraction cache
 
