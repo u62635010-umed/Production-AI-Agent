@@ -236,6 +236,7 @@ def test_reporting_views_filter_to_approved_records_and_prevent_double_counting(
     assert "h.RecordStatus = ''Active''" in sql
     assert "h2.ValidationStatus = ''Approved''" in sql
     assert "h.RecordType = ''shift_total'' AND NOT EXISTS" in sql
+    assert "p.SourceFileName" in sql
     assert "dbo.vw_ApprovedRejectionDetail" in sql
     assert "dbo.vw_ApprovedBreakdownDetail" in sql
     for view_name in (
@@ -308,6 +309,76 @@ def test_period_comparisons_use_matching_elapsed_periods_and_ignore_date_filter(
     assert params["prior_quarter_end"] == date(2025, 12, 15)
 
 
+def test_production_history_returns_shift_rows_and_bound_pagination():
+    factory = FakeSessionFactory(
+        {
+            "ORDER BY ProductionDate DESC": [
+                {
+                    "ProductionID": 12,
+                    "SourceFileName": "report.png",
+                    "ProductionDate": date(2026, 2, 3),
+                    "MachineID": "M-1",
+                    "ShiftNumber": 2,
+                    "ComponentName": "Part A",
+                    "OperatorName": "Operator A",
+                    "CavityCount": 2,
+                    "ProductionTarget": 100,
+                    "TargetUnit": "shots",
+                    "TotalProductionShots": 90,
+                    "TotalOKShots": 86,
+                    "TotalRejectedShots": 4,
+                    "TotalBreakdownMinutes": 10,
+                    "MachineAvailabilityPercentage": None,
+                    "ProductionRows": 7,
+                    "TotalRows": 8,
+                }
+            ]
+        }
+    )
+
+    result = SQLAnalyticsService(factory).history(AnalyticsFilters(machine_id="M-1"), limit=1, offset=2)
+
+    assert result["items"][0]["production_id"] == 12
+    assert result["items"][0]["production_date"] == "2026-02-03"
+    assert result["items"][0]["total_production_shots"] == 90
+    assert result["total"] == 8
+    assert factory.calls[0][1]["machine_id"] == "M-1"
+    assert factory.calls[0][1]["offset"] == 2
+
+
+def test_production_detail_reads_only_the_requested_id():
+    factory = FakeSessionFactory(
+        {
+            "WHERE ProductionID = :production_id": [
+                {
+                    "ProductionID": 12,
+                    "SourceFileName": "report.png",
+                    "ProductionDate": date(2026, 2, 3),
+                    "MachineID": "M-1",
+                    "ShiftNumber": 2,
+                    "ComponentName": "Part A",
+                    "OperatorName": "Operator A",
+                    "CavityCount": 2,
+                    "ProductionTarget": 100,
+                    "TargetUnit": "shots",
+                    "TotalProductionShots": 90,
+                    "TotalOKShots": 86,
+                    "TotalRejectedShots": 4,
+                    "TotalBreakdownMinutes": 10,
+                    "MachineAvailabilityPercentage": None,
+                    "ProductionRows": 7,
+                }
+            ]
+        }
+    )
+
+    result = SQLAnalyticsService(factory).production_detail(12)
+
+    assert result["production_id"] == 12
+    assert result["shifts"][0]["shift_number"] == 2
+    assert factory.calls[0][1] == {"production_id": 12}
+
+
 def test_analytics_routes_require_auth_and_validate_filters(tmp_path):
     class FakeAnalytics:
         def summary(self, filters):
@@ -328,6 +399,12 @@ def test_analytics_routes_require_auth_and_validate_filters(tmp_path):
         def periods(self, filters, as_of_date):
             return {"as_of_date": as_of_date.isoformat() if as_of_date else "today"}
 
+        def history(self, filters, limit, offset):
+            return {"items": [], "total": 0, "limit": limit, "offset": offset}
+
+        def production_detail(self, production_id):
+            return None
+
     settings = Settings(base_dir=tmp_path, api_key="analytics-secret", sql_enabled=True)
     app = create_app(
         settings=settings,
@@ -347,6 +424,14 @@ def test_analytics_routes_require_auth_and_validate_filters(tmp_path):
     assert response.json()["data"]["machine_id"] == "M-2"
     assert response.json()["source"] == "sql_server"
 
+    metrics = client.get(
+        "/api/v1/analytics/metrics",
+        headers={"X-API-Key": "analytics-secret"},
+    )
+    assert metrics.status_code == 200
+    assert metrics.json()["data"]["redis_enabled"] is False
+    assert metrics.json()["data"]["total_image_requests"] == 0
+
     invalid_shift = client.get(
         "/api/v1/analytics/shift?shift_number=4",
         headers={"X-API-Key": "analytics-secret"},
@@ -360,3 +445,17 @@ def test_analytics_routes_require_auth_and_validate_filters(tmp_path):
     )
     assert periods.status_code == 200
     assert periods.json()["data"]["as_of_date"] == "2026-03-15"
+
+    history = client.get(
+        "/api/v1/production?machine_id=M-2&limit=2",
+        headers={"X-API-Key": "analytics-secret"},
+    )
+    assert history.status_code == 200
+    assert history.json()["data"]["limit"] == 2
+
+    missing_detail = client.get(
+        "/api/v1/production/9999",
+        headers={"X-API-Key": "analytics-secret"},
+    )
+    assert missing_detail.status_code == 404
+    assert missing_detail.json()["error"]["code"] == "production_not_found"

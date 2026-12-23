@@ -376,6 +376,19 @@ def create_app(
     def analytics_summary(request: Request, filters: AnalyticsFilters = Depends(get_analytics_filters)):
         return analytics_response(request, lambda service: service.summary(filters))
 
+    @app.get("/api/v1/analytics/metrics", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def analytics_metrics(request: Request):
+        data = request.app.state.extraction_metrics.snapshot()
+        data["redis_enabled"] = bool(request.app.state.settings.redis_enabled)
+        return APIEnvelope(
+            success=True,
+            request_id=_request_id(request),
+            data=data,
+            source="process_metrics",
+            cached=False,
+            processing_time_seconds=0.0,
+        )
+
     @app.get("/api/v1/analytics/machine", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
     def analytics_machine(
         request: Request,
@@ -464,6 +477,28 @@ def create_app(
         as_of_date: date | None = Query(default=None),
     ):
         return analytics_response(request, lambda service: service.periods(filters, as_of_date))
+
+    @app.get("/api/v1/production", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def production_history(
+        request: Request,
+        filters: AnalyticsFilters = Depends(get_analytics_filters),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ):
+        return analytics_response(request, lambda service: service.history(filters, limit, offset))
+
+    @app.get("/api/v1/production/{production_id}", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    def production_detail(request: Request, production_id: int):
+        def load_detail(service: SQLAnalyticsService):
+            data = service.production_detail(production_id)
+            if data is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail={"code": "production_not_found", "message": "The approved production record was not found."},
+                )
+            return data
+
+        return analytics_response(request, load_detail)
 
     @app.post("/api/v1/confirm", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
     async def confirm(request: Request, payload: ConfirmRequest):

@@ -11,6 +11,7 @@ routes return HTTP 503 with `sql_server_not_enabled`.
 | Route | Result |
 | --- | --- |
 | `GET /api/v1/analytics/summary` | Total shots, OK and rejected shots, rejection and quality percentages, breakdown minutes, shot target and achievement, plus row completeness counts. |
+| `GET /api/v1/analytics/metrics` | Process-local image request, Gemini call, Redis hit-rate, and average extraction-time counters. |
 | `GET /api/v1/analytics/machine` | Production and target KPIs grouped by machine. |
 | `GET /api/v1/analytics/shift` | Production and target KPIs grouped by shift. |
 | `GET /api/v1/analytics/component` | Production and target KPIs grouped by component. |
@@ -21,8 +22,11 @@ routes return HTTP 503 with `sql_server_not_enabled`.
 | `GET /api/v1/analytics/periods` | MTD, QTD, YTD, and month/quarter growth compared with the same elapsed period before. Accepts optional `as_of_date`. |
 | `GET /api/v1/analytics/rejection` | Rejection quantity Pareto with per-code and cumulative percentages. |
 | `GET /api/v1/analytics/breakdown` | Breakdown minute Pareto with per-code and cumulative percentages. |
+| `GET /api/v1/production` | Paged history of approved production shifts. |
+| `GET /api/v1/production/{production_id}` | Approved production header and shift summaries for one production ID. |
 
-All routes accept these optional filters:
+Analytics summary, grouped, trend, Pareto, and production-history list routes
+accept these optional filters. Metrics and production-detail routes do not:
 
 | Query parameter | Meaning |
 | --- | --- |
@@ -31,9 +35,9 @@ All routes accept these optional filters:
 | `shift_number` | Shift number from 1 through 3. |
 | `component_name`, `operator_name` | Exact dimension values. |
 
-The machine, shift, component, rejection, and breakdown routes also accept
-`limit` (1–500, default 100) and `offset` (default 0). Grouping and paging are
-performed in SQL Server. All user values are bound SQL parameters.
+The machine, shift, component, trend, Pareto, and production-history routes
+also accept `limit` (1–500, default 100) and `offset` (default 0). Grouping and
+paging are performed in SQL Server. All user values are bound SQL parameters.
 
 ## KPI rules
 
@@ -66,6 +70,9 @@ performed in SQL Server. All user values are bound SQL parameters.
   null. `as_of_date` defaults to the API server's local date. Period-to-date
   values honor machine, shift, component, and operator filters; they do not
   apply the optional `start_date` or `end_date` query filters.
+- Extraction metrics are process-local counters and reset when FastAPI
+  restarts. Redis hit rate is unavailable when Redis is disabled. They are not
+  historical SQL totals.
 
 ## Example
 

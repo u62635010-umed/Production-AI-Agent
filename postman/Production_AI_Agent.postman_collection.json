@@ -392,6 +392,26 @@
               }
             }
           ]
+        },
+        {
+          "name": "Approved production history",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/api/v1/production?limit=5"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('production history returns 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('production history is paged', () => { pm.expect(body.success).to.eql(true); pm.expect(body.data.items).to.be.an('array'); pm.expect(body.data.limit).to.eql(5); });"
+                ]
+              }
+            }
+          ]
         }
       ]
     }

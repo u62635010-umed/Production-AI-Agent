@@ -99,3 +99,25 @@ class ProductionAPIClient:
         )
         return response["data"]
 
+    def analytics(self, route: str, params: dict | None = None) -> dict:
+        supported_routes = {
+            "summary", "machine", "shift", "component", "rejection", "breakdown",
+            "hourly", "daily", "monthly", "quarterly", "periods", "metrics",
+        }
+        if route not in supported_routes:
+            raise ValueError("Unsupported production analytics route.")
+        response = self._request(
+            "GET",
+            f"/api/v1/analytics/{route}",
+            params=params or {},
+        )
+        return response["data"]
+
+    def production_history(self, params: dict | None = None) -> dict:
+        response = self._request("GET", "/api/v1/production", params=params or {})
+        return response["data"]
+
+    def production_detail(self, production_id: int) -> dict:
+        response = self._request("GET", f"/api/v1/production/{int(production_id)}")
+        return response["data"]
+

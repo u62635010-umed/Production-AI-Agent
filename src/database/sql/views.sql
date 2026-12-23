@@ -8,6 +8,7 @@ BEGIN
         p.ProductionID,
         p.ProductionDate,
         p.MachineID,
+        p.SourceFileName,
         s.ShiftNumber,
         s.ComponentName,
         s.CavityCount,
@@ -59,6 +60,7 @@ BEGIN
         p.ProductionID,
         p.ProductionDate,
         p.MachineID,
+        p.SourceFileName,
         s.ShiftProductionID,
         s.ShiftNumber,
         s.ComponentName,
@@ -199,7 +201,7 @@ IF OBJECT_ID(N'dbo.vw_ShiftPerformance', N'V') IS NULL
 BEGIN
     EXEC(N'CREATE VIEW dbo.vw_ShiftPerformance AS
     WITH Actual AS (
-        SELECT ShiftProductionID, ProductionDate, MachineID, ShiftNumber,
+        SELECT ProductionID, ShiftProductionID, ProductionDate, MachineID, ShiftNumber,
                ComponentName, OperatorName,
                SUM(TotalShots) AS TotalProductionShots,
                SUM(OKShots) AS TotalOKShots,
@@ -213,10 +215,10 @@ BEGIN
                COUNT_BIG(TotalBreakdownMinutes) AS RowsWithBreakdownMinutes
         FROM dbo.vw_ApprovedHourlyProduction
         WHERE IncludeInAnalytics = 1
-        GROUP BY ShiftProductionID, ProductionDate, MachineID, ShiftNumber, ComponentName, OperatorName
+        GROUP BY ProductionID, ShiftProductionID, ProductionDate, MachineID, ShiftNumber, ComponentName, OperatorName
     )
     , Prepared AS (
-        SELECT t.ShiftProductionID, t.ProductionDate, t.MachineID, t.ShiftNumber, t.ComponentName,
+        SELECT t.ProductionID, t.SourceFileName, t.ShiftProductionID, t.ProductionDate, t.MachineID, t.ShiftNumber, t.ComponentName,
                t.OperatorName, a.TotalProductionShots, a.TotalOKShots,
                a.TotalRejectedShots, a.TotalBreakdownMinutes,
                CASE WHEN a.ShiftTotalRows = 1 AND t.ShiftStartTime IS NOT NULL AND t.ShiftEndTime IS NOT NULL
@@ -230,7 +232,7 @@ BEGIN
         FROM dbo.vw_ApprovedShiftTarget t
         LEFT JOIN Actual a ON a.ShiftProductionID = t.ShiftProductionID
     )
-    SELECT ProductionDate, MachineID, ShiftNumber, ComponentName, OperatorName,
+    SELECT ProductionID, SourceFileName, ProductionDate, MachineID, ShiftNumber, ComponentName, OperatorName,
            TotalProductionShots, TotalOKShots, TotalRejectedShots, TotalBreakdownMinutes,
            PlannedMinutes, ProductionTarget, TargetUnit, CavityCount,
            ProductionRows, HourlyRows, ShiftTotalRows,

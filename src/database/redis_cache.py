@@ -47,6 +47,7 @@ class ExtractionMetrics:
         with self._lock:
             total = self._cache_hits + self._cache_misses
             return {
+                "total_image_requests": self._processing_samples,
                 "redis_cache_hits": self._cache_hits,
                 "redis_cache_misses": self._cache_misses,
                 "redis_cache_hit_rate": (self._cache_hits / total) if total else 0.0,

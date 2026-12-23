@@ -289,6 +289,7 @@ class SQLAnalyticsService:
         select_fields, grouping_fields = bucket_definitions[period][1], bucket_definitions[period][2]
         filter_sql, filter_params = self._filters(filters)
         params = {**filter_params, "limit": limit, "offset": offset}
+        hourly_only = " AND RecordType = 'hourly'" if period == "hourly" else ""
         rows = self._all(
             f"""
             WITH Buckets AS (
@@ -299,7 +300,7 @@ class SQLAnalyticsService:
                        SUM(TotalBreakdownMinutes) AS TotalBreakdownMinutes,
                        COUNT_BIG(*) AS ProductionRows
                 FROM dbo.vw_ApprovedHourlyProduction
-                WHERE IncludeInAnalytics = 1 AND {filter_sql}
+                WHERE IncludeInAnalytics = 1 AND {filter_sql}{hourly_only}
                 GROUP BY {grouping_fields}
             )
             SELECT *, COUNT_BIG(*) OVER() AS TotalBuckets
@@ -388,6 +389,88 @@ class SQLAnalyticsService:
             "previous_quarter_same_period_shots": previous_qtd,
             "quarter_over_quarter_growth_percentage": _growth(current_qtd, previous_qtd),
             "year_to_date_shots": _number(row["YTD"]),
+        }
+
+    def history(self, filters: AnalyticsFilters, limit: int = 100, offset: int = 0) -> dict:
+        filter_sql, filter_params = self._filters(filters)
+        rows = self._all(
+            f"""
+            SELECT ProductionID, SourceFileName, ProductionDate, MachineID, ShiftNumber,
+                   ComponentName, OperatorName, CavityCount, ProductionTarget, TargetUnit,
+                   TotalProductionShots, TotalOKShots, TotalRejectedShots,
+                   TotalBreakdownMinutes, MachineAvailabilityPercentage,
+                   ProductionRows, COUNT_BIG(*) OVER() AS TotalRows
+            FROM dbo.vw_ShiftPerformance
+            WHERE {filter_sql}
+            ORDER BY ProductionDate DESC, ProductionID DESC, ShiftNumber
+            OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY
+            """,
+            {**filter_params, "limit": limit, "offset": offset},
+        )
+        return {
+            "items": [
+                {
+                    "production_id": int(row["ProductionID"]),
+                    "source_file_name": row["SourceFileName"],
+                    "production_date": row["ProductionDate"].isoformat(),
+                    "machine_id": row["MachineID"],
+                    "shift_number": int(row["ShiftNumber"]),
+                    "component_name": row["ComponentName"],
+                    "operator_name": row["OperatorName"],
+                    "cavity_count": _number(row["CavityCount"]),
+                    "production_target": _number(row["ProductionTarget"]),
+                    "target_unit": row["TargetUnit"],
+                    "total_production_shots": _number(row["TotalProductionShots"]),
+                    "total_ok_shots": _number(row["TotalOKShots"]),
+                    "total_rejected_shots": _number(row["TotalRejectedShots"]),
+                    "breakdown_minutes": _number(row["TotalBreakdownMinutes"]),
+                    "machine_availability_percentage": _number(row["MachineAvailabilityPercentage"]),
+                    "production_rows": int(row["ProductionRows"] or 0),
+                }
+                for row in rows
+            ],
+            "total": int(rows[0]["TotalRows"]) if rows else 0,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    def production_detail(self, production_id: int) -> dict | None:
+        rows = self._all(
+            """
+            SELECT ProductionID, SourceFileName, ProductionDate, MachineID, ShiftNumber,
+                   ComponentName, OperatorName, CavityCount, ProductionTarget, TargetUnit,
+                   TotalProductionShots, TotalOKShots, TotalRejectedShots,
+                   TotalBreakdownMinutes, MachineAvailabilityPercentage, ProductionRows
+            FROM dbo.vw_ShiftPerformance
+            WHERE ProductionID = :production_id
+            ORDER BY ShiftNumber
+            """,
+            {"production_id": production_id},
+        )
+        if not rows:
+            return None
+        return {
+            "production_id": int(rows[0]["ProductionID"]),
+            "source_file_name": rows[0]["SourceFileName"],
+            "production_date": rows[0]["ProductionDate"].isoformat(),
+            "machine_id": rows[0]["MachineID"],
+            "shifts": [
+                {
+                    "shift_number": int(row["ShiftNumber"]),
+                    "component_name": row["ComponentName"],
+                    "operator_name": row["OperatorName"],
+                    "cavity_count": _number(row["CavityCount"]),
+                    "production_target": _number(row["ProductionTarget"]),
+                    "target_unit": row["TargetUnit"],
+                    "total_production_shots": _number(row["TotalProductionShots"]),
+                    "total_ok_shots": _number(row["TotalOKShots"]),
+                    "total_rejected_shots": _number(row["TotalRejectedShots"]),
+                    "breakdown_minutes": _number(row["TotalBreakdownMinutes"]),
+                    "machine_availability_percentage": _number(row["MachineAvailabilityPercentage"]),
+                    "production_rows": int(row["ProductionRows"] or 0),
+                }
+                for row in rows
+            ],
         }
 
     def rejection(self, filters: AnalyticsFilters, limit: int = 100, offset: int = 0) -> dict:

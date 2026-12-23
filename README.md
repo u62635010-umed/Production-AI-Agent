@@ -68,7 +68,7 @@ Set the same `API_KEY` for Streamlit, or put it in the same local `.env`, then s
 streamlit run app.py
 ```
 
-FastAPI docs are available at `http://127.0.0.1:8000/docs`. `GET /health` is public; the `/api/v1/*` routes require the `X-API-Key` header. The API provides single and batch image extraction, report validation, confirmed persistence, and SQL-backed analytics. Uploads accept JPG, JPEG, PNG, and WEBP and are limited to 30 MB each. Optional Redis caching supports `force_refresh` on extraction requests.
+FastAPI docs are available at `http://127.0.0.1:8000/docs`. `GET /health` is public; the `/api/v1/*` routes require the `X-API-Key` header. The API provides single and batch image extraction, report validation, confirmed persistence, and SQL-backed analytics. Uploads accept JPG, JPEG, PNG, and WEBP and are limited to 30 MB each. Optional Redis caching supports `force_refresh` on extraction requests. Streamlit keeps the existing workbook dashboard and adds a SQL Analytics tab for approved records, date filters, KPI cards, production trends, and rejection/breakdown analysis.
 
 For a direct API check, use a non-production image and replace the placeholder key:
 

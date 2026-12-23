@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
+from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
 from src.config import Settings, discover_workbook
-from src.api_client import APIConnectionError, ProductionAPIClient
+from src.api_client import APIConnectionError, APIResponseError, ProductionAPIClient
 from src.excel_manager import DuplicateImageError, ExcelManager, RecordConflictError, SHIFT_TIME_RANGES
 from src.production_analysis import calculate_production_summary
 from src.schemas import ProductionReport
@@ -130,7 +131,7 @@ def _review_flags(report: dict) -> list[str]:
     return list(dict.fromkeys(str(flag) for flag in flags if str(flag).strip()))
 
 
-tabs = st.tabs(["Dashboard", "Upload and Review", "Workbook Status"])
+tabs = st.tabs(["Dashboard", "Upload and Review", "Workbook Status", "SQL Analytics"])
 
 with tabs[0]:
     if manager:
@@ -456,3 +457,179 @@ with tabs[2]:
             st.error(f"Workbook status could not be read: {exc}")
     else:
         st.error("No configured workbook is available. Put the existing .xlsx file in Templates and set its name in config/excel_mapping.yaml.")
+
+with tabs[3]:
+    st.subheader("Production analytics")
+    st.caption("This dashboard reads approved SQL Server data through the FastAPI backend. The existing Excel dashboard remains available in the first tab.")
+    if not settings.api_key:
+        st.info("Configure API_KEY for the Streamlit app and start FastAPI to load SQL analytics.")
+    else:
+        today = date.today()
+        default_start = today - timedelta(days=29)
+        with st.form("sql_analytics_filters"):
+            date_range = st.date_input(
+                "Production date range",
+                value=(default_start, today),
+                key="sql_analytics_date_range",
+            )
+            f1, f2, f3, f4 = st.columns(4)
+            machine_filter = f1.text_input("Machine ID", key="sql_analytics_machine")
+            shift_filter = f2.selectbox(
+                "Shift", [None, 1, 2, 3], format_func=lambda value: "All shifts" if value is None else f"Shift {value}",
+                key="sql_analytics_shift",
+            )
+            component_filter = f3.text_input("Component", key="sql_analytics_component")
+            operator_filter = f4.text_input("Operator", key="sql_analytics_operator")
+            load_analytics = st.form_submit_button("Load SQL analytics", type="primary")
+
+        if load_analytics:
+            params = {"limit": 100}
+            if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
+                if date_range[0] is not None:
+                    params["start_date"] = date_range[0].isoformat()
+                if date_range[1] is not None:
+                    params["end_date"] = date_range[1].isoformat()
+            if machine_filter.strip():
+                params["machine_id"] = machine_filter.strip()
+            if shift_filter is not None:
+                params["shift_number"] = shift_filter
+            if component_filter.strip():
+                params["component_name"] = component_filter.strip()
+            if operator_filter.strip():
+                params["operator_name"] = operator_filter.strip()
+            try:
+                client = ProductionAPIClient.from_settings(settings)
+                routes = (
+                    "summary", "periods", "metrics", "machine", "shift", "component", "hourly",
+                    "daily", "monthly", "quarterly", "rejection", "breakdown",
+                )
+                st.session_state.sql_analytics_data = {
+                    route: client.analytics(route, params) for route in routes
+                }
+                st.session_state.sql_analytics_data["history"] = client.production_history(params)
+                st.session_state.sql_analytics_error = None
+            except (APIConnectionError, APIResponseError, ValueError) as exc:
+                st.session_state.sql_analytics_data = None
+                st.session_state.sql_analytics_error = str(exc)
+
+        if st.session_state.get("sql_analytics_error"):
+            st.error(f"SQL analytics could not be loaded: {st.session_state.sql_analytics_error}")
+
+        analytics_data = st.session_state.get("sql_analytics_data")
+        if analytics_data:
+            summary = analytics_data["summary"]
+            periods = analytics_data["periods"]
+            metrics = analytics_data["metrics"]
+            redis_hit_rate = (
+                metrics.get("redis_cache_hit_rate", 0) * 100 if metrics.get("redis_enabled") else None
+            )
+            kpi_rows = [
+                ("Total production", summary.get("total_production_shots"), "shots"),
+                ("Total OK", summary.get("total_ok_shots"), "shots"),
+                ("Total rejected", summary.get("total_rejected_shots"), "shots"),
+                ("Rejection", summary.get("rejection_percentage"), "%"),
+                ("Quality", summary.get("quality_percentage"), "%"),
+                ("Breakdown", summary.get("breakdown_minutes"), "min"),
+                ("Target achievement", summary.get("target_achievement_percentage"), "%"),
+                ("Machine availability", summary.get("machine_availability_percentage"), "%"),
+                ("Theoretical pieces", summary.get("theoretical_production_pieces"), "pieces"),
+                ("Extraction attempts", metrics.get("total_image_requests"), "requests"),
+                ("Gemini API calls", metrics.get("gemini_api_calls"), "calls"),
+                ("Redis cache hit rate", redis_hit_rate, "%"),
+                ("Average processing time", metrics.get("average_processing_time_seconds"), "s"),
+            ]
+
+            def metric_value(value, suffix):
+                if value is None:
+                    return "N/A"
+                if isinstance(value, (int, float)):
+                    number = f"{value:,.2f}" if isinstance(value, float) and not value.is_integer() else f"{value:,.0f}"
+                    return f"{number} {suffix}".strip()
+                return str(value)
+
+            for start in range(0, len(kpi_rows), 5):
+                columns = st.columns(5)
+                for column, (label, value, suffix) in zip(columns, kpi_rows[start:start + 5]):
+                    column.metric(label, metric_value(value, suffix))
+
+            st.caption(
+                f"MTD {metric_value(periods.get('month_to_date_shots'), 'shots')} · "
+                f"QTD {metric_value(periods.get('quarter_to_date_shots'), 'shots')} · "
+                f"YTD {metric_value(periods.get('year_to_date_shots'), 'shots')} · "
+                f"MoM {metric_value(periods.get('month_over_month_growth_percentage'), '%')} · "
+                f"QoQ {metric_value(periods.get('quarter_over_quarter_growth_percentage'), '%')}"
+            )
+            completeness = summary.get("data_completeness", {})
+            st.caption(
+                "Measured rows: "
+                f"total shots {completeness.get('rows_with_total_shots', 0)}, "
+                f"OK shots {completeness.get('rows_with_ok_shots', 0)}, "
+                f"rejected shots {completeness.get('rows_with_rejected_shots', 0)}, "
+                f"cavity count {completeness.get('rows_with_cavity_count', 0)}. "
+                "N/A means required approved inputs are missing."
+            )
+
+            def show_chart(title, route, x_field, y_field, kind="bar", labeler=None):
+                items = analytics_data.get(route, {}).get("items", [])
+                frame = pd.DataFrame(items)
+                if frame.empty or x_field not in frame.columns or y_field not in frame.columns:
+                    st.info(f"No approved data is available for {title.lower()}.")
+                    return
+                frame = frame.dropna(subset=[x_field, y_field]).copy()
+                if labeler:
+                    frame["chart_label"] = frame.apply(labeler, axis=1)
+                    x_value = "chart_label"
+                else:
+                    x_value = x_field
+                if frame.empty:
+                    st.info(f"No complete measurements are available for {title.lower()}.")
+                    return
+                chart = frame.set_index(x_value)[[y_field]]
+                st.subheader(title)
+                if kind == "line":
+                    st.line_chart(chart, height=250)
+                else:
+                    st.bar_chart(chart, height=250)
+
+            left, right = st.columns(2)
+            with left:
+                show_chart("Daily production trend", "daily", "period_start", "total_production_shots", "line")
+                show_chart("Machine-wise production", "machine", "key", "total_production_shots")
+                machine_items = analytics_data.get("machine", {}).get("items", [])
+                machine_frame = pd.DataFrame(machine_items)
+                if not machine_frame.empty and {"key", "production_target_shots"}.issubset(machine_frame.columns):
+                    comparison = machine_frame.dropna(subset=["key"]).set_index("key")[["total_production_shots", "production_target_shots"]]
+                    comparison.columns = ["Actual shots", "Target shots"]
+                    st.subheader("Target versus actual by machine")
+                    st.bar_chart(comparison, height=250)
+                show_chart("Component-wise production", "component", "key", "total_production_shots")
+            with right:
+                show_chart(
+                    "Hourly production trend", "hourly", "hour_number", "total_production_shots", "line",
+                    lambda row: f"{row['production_date']} · S{int(row['shift_number'])} H{int(row['hour_number'])}",
+                )
+                show_chart("Shift-wise production", "shift", "key", "total_production_shots")
+                show_chart("Monthly production comparison", "monthly", "period_start", "total_production_shots", "line")
+                show_chart("Quarterly production comparison", "quarterly", "period_start", "total_production_shots", "line")
+                show_chart("Daily rejection trend", "daily", "period_start", "total_rejected_shots", "line")
+                show_chart("Breakdown downtime trend", "daily", "period_start", "breakdown_minutes", "line")
+
+            pareto_left, pareto_right = st.columns(2)
+            with pareto_left:
+                show_chart("Rejection Pareto", "rejection", "code", "quantity_or_minutes")
+            with pareto_right:
+                show_chart("Breakdown Pareto", "breakdown", "code", "quantity_or_minutes")
+            history_frame = pd.DataFrame(analytics_data.get("history", {}).get("items", []))
+            st.subheader("Historical approved shifts")
+            if history_frame.empty:
+                st.info("No approved shift rows match the selected filters.")
+            else:
+                history_columns = [
+                    "production_date", "machine_id", "shift_number", "component_name", "operator_name",
+                    "total_production_shots", "total_ok_shots", "total_rejected_shots", "breakdown_minutes",
+                    "production_target", "target_unit", "source_file_name", "production_id",
+                ]
+                available_columns = [column for column in history_columns if column in history_frame.columns]
+                st.dataframe(history_frame[available_columns], hide_index=True, width="stretch")
+        elif not st.session_state.get("sql_analytics_error"):
+            st.info("Choose filters and select Load SQL analytics to read approved production data.")
