@@ -18,6 +18,9 @@ class Settings:
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "").strip()
     gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
     save_uploads: bool = os.getenv("SAVE_UPLOADS", "false").strip().lower() in {"1", "true", "yes"}
+    api_base_url: str = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").strip().rstrip("/")
+    api_key: str = os.getenv("API_KEY", "").strip()
+    api_timeout_seconds: float = float(os.getenv("API_TIMEOUT_SECONDS", "90"))
 
     @property
     def templates_dir(self) -> Path:

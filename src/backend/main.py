@@ -1,0 +1,294 @@
+from __future__ import annotations
+
+import hmac
+import logging
+from pathlib import Path
+import time
+from typing import Any, Callable
+from uuid import uuid4
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Security, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.security import APIKeyHeader
+from pydantic import BaseModel, Field
+from starlette.responses import JSONResponse
+
+from src.config import Settings
+from src.excel_manager import ExcelManager
+from src.image_processor import MAX_IMAGE_BYTES, process_image
+from src.schemas import ProductionReport
+from src.utils import image_sha256
+from src.validation import validate_report
+from src.vision_agent import extract_report
+from src.workflow import build_workflow
+
+
+logger = logging.getLogger("production_ai_agent.api")
+API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False)
+SUPPORTED_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+MAX_BATCH_FILES = 30
+
+
+class APIError(BaseModel):
+    code: str
+    message: str
+
+
+class APIEnvelope(BaseModel):
+    success: bool
+    request_id: str
+    data: Any | None = None
+    source: str | None = None
+    cached: bool | None = None
+    processing_time_seconds: float | None = None
+    error: APIError | None = None
+
+
+class ConfirmRequest(BaseModel):
+    report: ProductionReport
+    image_hash: str = Field(min_length=64, max_length=64, pattern=r"^[a-fA-F0-9]{64}$")
+    filename: str = Field(min_length=1, max_length=255)
+    allow_correction: bool = False
+
+
+def _request_id(request: Request) -> str:
+    return getattr(request.state, "request_id", "unknown")
+
+
+def _error(request: Request, code: str, message: str, status_code: int) -> JSONResponse:
+    body = APIEnvelope(
+        success=False,
+        request_id=_request_id(request),
+        error=APIError(code=code, message=message),
+    )
+    return JSONResponse(status_code=status_code, content=body.model_dump())
+
+
+def create_app(
+    settings: Settings | None = None,
+    manager_factory: Callable[[], ExcelManager] | None = None,
+    extractor: Callable[..., ProductionReport] | None = None,
+) -> FastAPI:
+    settings = settings or Settings()
+    app = FastAPI(
+        title="HPDC Production AI Agent API",
+        description="Image extraction, validation, and confirmed Excel persistence for HPDC reports.",
+        version="1.0.0",
+    )
+    app.state.settings = settings
+    app.state.manager_factory = manager_factory or ExcelManager
+    app.state.extractor = extractor or extract_report
+
+    @app.middleware("http")
+    async def request_context(request: Request, call_next):
+        supplied = request.headers.get("X-Request-ID", "")
+        valid_supplied = supplied and len(supplied) <= 80 and all(ch.isalnum() or ch in "-_" for ch in supplied)
+        request.state.request_id = supplied if valid_supplied else uuid4().hex
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request.state.request_id
+        return response
+
+    @app.exception_handler(HTTPException)
+    async def http_error_handler(request: Request, exc: HTTPException):
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        code = detail.get("code", "http_error")
+        message = detail.get("message", "The request could not be completed.")
+        return _error(request, code, message, exc.status_code)
+
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_handler(request: Request, exc: RequestValidationError):
+        return _error(request, "invalid_request", "Request fields or uploaded data are invalid.", 422)
+
+    @app.exception_handler(Exception)
+    async def unexpected_error_handler(request: Request, exc: Exception):
+        logger.error(
+            "Unhandled API error request_id=%s error_type=%s",
+            _request_id(request), type(exc).__name__,
+        )
+        return _error(request, "internal_error", "The request could not be completed.", 500)
+
+    async def require_api_key(request: Request, supplied_key: str | None = Security(API_KEY_HEADER)):
+        configured_key = request.app.state.settings.api_key
+        if not configured_key:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "api_auth_not_configured", "message": "API authentication is not configured."},
+            )
+        if not supplied_key or not hmac.compare_digest(supplied_key, configured_key):
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "unauthorized", "message": "A valid API key is required."},
+            )
+
+    def validate_upload_name(upload: UploadFile) -> str:
+        filename = Path(upload.filename or "").name
+        if not filename or Path(filename).suffix.lower() not in SUPPORTED_SUFFIXES:
+            raise HTTPException(
+                status_code=415,
+                detail={"code": "unsupported_file_type", "message": "Upload a JPG, JPEG, PNG, or WEBP image."},
+            )
+        return filename
+
+    async def process_upload(upload: UploadFile, rotation_degrees: int) -> tuple[bytes, str, str, str]:
+        filename = validate_upload_name(upload)
+        raw = await upload.read(MAX_IMAGE_BYTES + 1)
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail={"code": "file_too_large", "message": "The image exceeds the 30 MB upload limit."},
+            )
+        try:
+            prepared, mime_type = process_image(raw, rotation_degrees)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=415,
+                detail={"code": "invalid_image", "message": str(exc)},
+            ) from exc
+        return prepared, mime_type, filename, image_sha256(raw)
+
+    @app.get("/health", response_model=APIEnvelope)
+    async def health(request: Request):
+        return APIEnvelope(success=True, request_id=_request_id(request), data={"status": "ok"})
+
+    @app.post("/api/v1/extract", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    async def extract(
+        request: Request,
+        file: UploadFile = File(...),
+        rotation_degrees: int = Form(0),
+        force_refresh: bool = Form(False),
+    ):
+        del force_refresh  # Redis-backed force refresh is implemented in the caching phase.
+        started = time.perf_counter()
+        try:
+            prepared, mime_type, filename, digest = await process_upload(file, rotation_degrees)
+            report = validate_report(
+                request.app.state.extractor(prepared, mime_type, request.app.state.settings)
+            )
+        except Exception as exc:
+            if isinstance(exc, HTTPException):
+                raise
+            logger.error("Extraction failed request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "extraction_failed", "message": "AI extraction failed. Review the image or retry later."},
+            ) from exc
+        finally:
+            await file.close()
+        return APIEnvelope(
+            success=True,
+            request_id=_request_id(request),
+            source="gemini",
+            cached=False,
+            processing_time_seconds=round(time.perf_counter() - started, 4),
+            data={"filename": filename, "image_hash": digest, "report": report.model_dump()},
+        )
+
+    @app.post("/api/v1/extract/batch", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    async def extract_batch(
+        request: Request,
+        files: list[UploadFile] = File(...),
+        rotation_degrees: int = Form(0),
+        force_refresh: bool = Form(False),
+    ):
+        del force_refresh  # Redis-backed force refresh is implemented in the caching phase.
+        if not files or len(files) > MAX_BATCH_FILES:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "invalid_batch_size", "message": f"Upload between 1 and {MAX_BATCH_FILES} images."},
+            )
+        started = time.perf_counter()
+        results = []
+        for upload in files:
+            file_started = time.perf_counter()
+            try:
+                prepared, mime_type, filename, digest = await process_upload(upload, rotation_degrees)
+                report = validate_report(
+                    request.app.state.extractor(prepared, mime_type, request.app.state.settings)
+                )
+                results.append({
+                    "success": True,
+                    "filename": filename,
+                    "image_hash": digest,
+                    "processing_time_seconds": round(time.perf_counter() - file_started, 4),
+                    "report": report.model_dump(),
+                })
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, dict) else {}
+                results.append({
+                    "success": False,
+                    "filename": Path(upload.filename or "unknown").name,
+                    "error": {"code": detail.get("code", "invalid_upload"), "message": detail.get("message", "Image could not be processed.")},
+                })
+            except Exception as exc:
+                logger.error("Batch extraction failed request_id=%s error_type=%s", _request_id(request), type(exc).__name__)
+                results.append({
+                    "success": False,
+                    "filename": Path(upload.filename or "unknown").name,
+                    "error": {"code": "extraction_failed", "message": "AI extraction failed. Review the image or retry later."},
+                })
+            finally:
+                await upload.close()
+        return APIEnvelope(
+            success=True,
+            request_id=_request_id(request),
+            source="gemini",
+            cached=False,
+            processing_time_seconds=round(time.perf_counter() - started, 4),
+            data={"results": results, "success_count": sum(result["success"] for result in results)},
+        )
+
+    @app.post("/api/v1/validate", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    async def validate(request: Request, report: ProductionReport):
+        checked = validate_report(report)
+        return APIEnvelope(
+            success=True,
+            request_id=_request_id(request),
+            source="python",
+            cached=False,
+            processing_time_seconds=0.0,
+            data=checked.model_dump(),
+        )
+
+    @app.post("/api/v1/confirm", response_model=APIEnvelope, dependencies=[Depends(require_api_key)])
+    async def confirm(request: Request, payload: ConfirmRequest):
+        started = time.perf_counter()
+        manager = request.app.state.manager_factory()
+        result = build_workflow(manager=manager, settings=request.app.state.settings).invoke(
+            {
+                "report": payload.report.model_dump(),
+                "confirmed": True,
+                "filename": payload.filename,
+                "image_hash": payload.image_hash,
+                "allow_correction": payload.allow_correction,
+                "demo_mode": False,
+            }
+        )
+        if not result.get("saved"):
+            message = str(result.get("error", ""))
+            if "already recorded" in message.lower() or "already exist" in message.lower():
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "production_conflict", "message": "A matching production record already exists."},
+                )
+            raise HTTPException(
+                status_code=500,
+                detail={"code": "confirmation_failed", "message": "The production record could not be saved."},
+            )
+        return APIEnvelope(
+            success=True,
+            request_id=_request_id(request),
+            source="excel",
+            cached=False,
+            processing_time_seconds=round(time.perf_counter() - started, 4),
+            data={
+                "saved": True,
+                "records_added": result.get("records_added", 0),
+                "backup_path": Path(result["backup_path"]).name if result.get("backup_path") else None,
+            },
+        )
+
+    return app
+
+
+app = create_app()
+

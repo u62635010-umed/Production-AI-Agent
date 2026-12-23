@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from src.config import Settings, discover_workbook
+from src.api_client import APIConnectionError, ProductionAPIClient
 from src.excel_manager import DuplicateImageError, ExcelManager, RecordConflictError, SHIFT_TIME_RANGES
 from src.production_analysis import calculate_production_summary
 from src.schemas import ProductionReport
@@ -155,7 +156,7 @@ with tabs[0]:
 
 with tabs[1]:
     st.subheader("Upload production sheet photographs")
-    files = st.file_uploader("Upload one or more JPG, JPEG, or PNG photographs", type=["jpg", "jpeg", "png"], accept_multiple_files=True)
+    files = st.file_uploader("Upload one or more JPG, JPEG, PNG, or WEBP photographs", type=["jpg", "jpeg", "png", "webp"], accept_multiple_files=True)
     retain_uploads = st.checkbox("Keep original photographs in data_uploads", value=settings.save_uploads,
                                  help="Photographs may contain production data. Files are retained locally only when this is enabled.")
 
@@ -186,7 +187,8 @@ with tabs[1]:
 
     if extract_clicked and files and manager:
         progress = st.progress(0, text="Preparing images...")
-        graph = build_workflow(manager=manager, settings=settings)
+        api_client = ProductionAPIClient.from_settings(settings)
+        graph = None
         for index, item in enumerate(upload_meta):
             try:
                 if manager.image_already_processed(item["hash"]):
@@ -197,18 +199,26 @@ with tabs[1]:
                     settings.uploads_dir.mkdir(parents=True, exist_ok=True)
                     saved = settings.uploads_dir / f"{item['hash'][:12]}_{safe_filename(item['name'])}"
                     saved.write_bytes(item["bytes"])
-                result = graph.invoke({
-                    "image_bytes": item["bytes"], "rotation_degrees": item["rotation"],
-                    "filename": item["name"], "image_hash": item["hash"], "confirmed": False,
-                })
-                if result.get("error"):
-                    st.error(f"{item['name']}: {result['error']}")
-                    continue
-                if result.get("report") is None:
+                try:
+                    if not settings.api_key:
+                        raise APIConnectionError("API key is not configured; using local extraction.")
+                    report_data = api_client.extract(item["bytes"], item["name"], item["rotation"])
+                except APIConnectionError:
+                    if graph is None:
+                        graph = build_workflow(manager=manager, settings=settings)
+                    result = graph.invoke({
+                        "image_bytes": item["bytes"], "rotation_degrees": item["rotation"],
+                        "filename": item["name"], "image_hash": item["hash"], "confirmed": False,
+                    })
+                    if result.get("error"):
+                        st.error(f"{item['name']}: {result['error']}")
+                        continue
+                    report_data = result.get("report")
+                if report_data is None:
                     st.error(f"{item['name']}: no report data was returned.")
                     continue
                 st.session_state.pending_reports[item["hash"]] = {
-                    "report": result["report"], "filename": item["name"], "hash": item["hash"],
+                    "report": report_data, "filename": item["name"], "hash": item["hash"],
                     "demo": False, "rotation": item["rotation"],
                 }
                 progress.progress((index + 1) / len(upload_meta), text=f"Extracted {item['name']}; review is required before saving.")
@@ -388,11 +398,24 @@ with tabs[1]:
         )
         if confirm and manager:
             try:
-                graph = build_workflow(manager=manager, settings=settings)
-                result = graph.invoke({
-                    "report": current_report.model_dump(), "confirmed": True, "filename": item["filename"],
-                    "image_hash": item["hash"], "allow_correction": correction_ok, "demo_mode": False,
-                })
+                api_client = ProductionAPIClient.from_settings(settings)
+                if settings.api_key:
+                    try:
+                        result = api_client.confirm(
+                            current_report.model_dump(), item["hash"], item["filename"], correction_ok,
+                        )
+                    except APIConnectionError:
+                        graph = build_workflow(manager=manager, settings=settings)
+                        result = graph.invoke({
+                            "report": current_report.model_dump(), "confirmed": True, "filename": item["filename"],
+                            "image_hash": item["hash"], "allow_correction": correction_ok, "demo_mode": False,
+                        })
+                else:
+                    graph = build_workflow(manager=manager, settings=settings)
+                    result = graph.invoke({
+                        "report": current_report.model_dump(), "confirmed": True, "filename": item["filename"],
+                        "image_hash": item["hash"], "allow_correction": correction_ok, "demo_mode": False,
+                    })
                 if result.get("saved"):
                     st.session_state.last_update = {
                         "records_added": result.get("records_added", 0), "backup": result.get("backup_path"),

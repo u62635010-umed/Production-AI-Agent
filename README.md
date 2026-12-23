@@ -51,6 +51,31 @@ streamlit run app.py
 
 Upload a report photograph, review the extracted fields and rows, resolve any flagged values, and select **Confirm and Update Excel** to save the confirmed record to the local workbook.
 
+## FastAPI backend (initial integration)
+
+The Streamlit app uses FastAPI for extraction and confirmation when `API_KEY` is configured and the API is reachable. If the backend cannot be reached, the current local workflow remains available. The Gemini key stays in the backend process environment and is not sent by the API client.
+
+Set a local API key in `.env` (do not commit it), then start the backend in one PowerShell terminal:
+
+```powershell
+$env:API_KEY = "replace-with-a-long-random-local-secret"
+.\.venv\Scripts\python.exe -m uvicorn src.backend.main:app --host 127.0.0.1 --port 8000
+```
+
+Set the same `API_KEY` for Streamlit, or put it in the same local `.env`, then start the frontend in another terminal:
+
+```powershell
+streamlit run app.py
+```
+
+FastAPI docs are available at `http://127.0.0.1:8000/docs`. `GET /health` is public; the `/api/v1/*` routes require the `X-API-Key` header. Implemented routes are single image extraction, batch image extraction, report validation, and confirmed Excel persistence. Uploads accept JPG, JPEG, PNG, and WEBP and are limited to 30 MB each. `force_refresh` is accepted on extraction requests for API compatibility; Redis caching is a later implementation phase.
+
+For a direct API check, use a non-production image and replace the placeholder key:
+
+```powershell
+curl.exe -H "X-API-Key: replace-with-a-long-random-local-secret" -F "file=@sample.png" http://127.0.0.1:8000/api/v1/extract
+```
+
 ## Data and privacy
 
 Production workbooks, generated backups and logs, uploaded photographs, `.env`, virtual environments, and cache folders are excluded by `.gitignore`. Do not add production data, photographs, or API keys to the repository. Uploaded originals are not retained by default; the application can retain them locally when that option is enabled.
